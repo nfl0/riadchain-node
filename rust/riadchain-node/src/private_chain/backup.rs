@@ -113,9 +113,22 @@ pub(super) fn create(source: &Path, destination: &Path) -> Result<Value> {
     Ok(manifest.report("create", permission.is_some()))
 }
 
-pub(super) fn verify(source: &Path, expected_pin: Hash) -> Result<Value> {
-    let (manifest, _snapshot, permission) = open_verified(source, expected_pin)?;
-    Ok(manifest.report("verify", permission.is_some()))
+pub(super) fn verify(
+    source: &Path,
+    expected_pin: Hash,
+    confirmed: Option<(u64, Hash)>,
+) -> Result<Value> {
+    let (manifest, mut snapshot, permission) = open_verified(source, expected_pin)?;
+    let mut report = manifest.report("verify", permission.is_some());
+    if let Some((height, hash)) = confirmed {
+        if !matches_confirmation(&mut snapshot, height, hash)? {
+            return Err(storage_error(
+                "backup does not contain the independently recorded confirmed block",
+            ));
+        }
+        report["checkedConfirmation"] = json!({"height": height, "hash": hex::encode(hash)});
+    }
+    Ok(report)
 }
 
 pub(super) fn restore(
@@ -162,7 +175,7 @@ fn restore_checked(
     reject_pending(credentials)?;
     let restored_identity = credentials_identity(&config, credentials, snapshot.chain())?;
     if let Some((donor_identity, (height, hash))) = peer {
-        if height == 0 || snapshot.confirmed_hash(height)? != Some(hash) {
+        if !matches_confirmation(&mut snapshot, height, hash)? {
             return Err(storage_error(
                 "peer backup does not contain the independently recorded confirmed block",
             ));
@@ -229,6 +242,10 @@ fn restore_checked(
         "restore"
     };
     Ok(manifest.report(operation, standalone))
+}
+
+fn matches_confirmation(snapshot: &mut OfflineHistory, height: u64, hash: Hash) -> Result<bool> {
+    Ok(height != 0 && snapshot.confirmed_hash(height)? == Some(hash))
 }
 
 fn credentials_identity(config: &NodeConfig, directory: &Path, chain: &Chain) -> Result<Hash> {
@@ -491,7 +508,20 @@ mod tests {
         assert!(!backup.join(CONFIG).exists());
         assert!(!backup.join(PEER_SEED).exists());
         assert!(!backup.join(PRODUCER_SEED).exists());
-        assert!(verify(&backup, [7; 48]).is_err());
+        assert!(verify(&backup, [7; 48], None).is_err());
+        let confirmed = verify(&backup, config.genesis, Some((1, ordinary_tip))).unwrap();
+        assert_eq!(
+            confirmed["checkedConfirmation"],
+            json!({"height": 1, "hash": hex::encode(ordinary_tip)})
+        );
+        for anchor in [(1, [9; 48]), (2, ordinary_tip), (0, config.genesis)] {
+            let error = verify(&backup, config.genesis, Some(anchor)).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("backup does not contain the independently recorded confirmed block")
+            );
+        }
         assert!(create(&source, &backup).is_err());
         assert!(restore(&backup, &other, &restored, false).is_err());
         assert!(!restored.exists());
@@ -517,9 +547,11 @@ mod tests {
 
         fs::set_permissions(backup.join(LOG_NAME), fs::Permissions::from_mode(0o400)).unwrap();
         fs::set_permissions(&backup, fs::Permissions::from_mode(0o500)).unwrap();
-        let verified = verify(&backup, config.genesis);
+        let verified = verify(&backup, config.genesis, None);
         fs::set_permissions(&backup, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(verified.unwrap()["tip"], created["tip"]);
+        let verified = verified.unwrap();
+        assert_eq!(verified["tip"], created["tip"]);
+        assert!(verified.get("checkedConfirmation").is_none());
 
         assert_eq!(
             restore(&backup, &source, &restored, false).unwrap()["tip"],
@@ -542,7 +574,7 @@ mod tests {
             vec![0u8; payload.len()],
         )
         .unwrap();
-        assert!(verify(&backup, config.genesis).is_err());
+        assert!(verify(&backup, config.genesis, None).is_err());
     }
 
     #[test]

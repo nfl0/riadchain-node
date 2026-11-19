@@ -31,6 +31,19 @@ Treat both the backup and the separately stored credentials as private.
    backup can still be old. Keep the older verified copy until the replacement
    has been checked.
 
+To require that the backup contains an independently recorded confirmed
+block, provide both its height and full hash:
+
+```sh
+riadchain-cli verify-backup --genesis "$TRUSTED_GENESIS" \
+  --confirmed-height "$TRUSTED_HEIGHT" --confirmed-hash "$TRUSTED_HASH" \
+  "$BACKUP"
+```
+
+A successful check includes `checkedConfirmation` in the JSON report. This
+also accepts a newer backup that contains the pinned block. Obtain the pin
+from your trusted records, not from the backup you are checking.
+
 If a backup refuses a pending proposal, do not remove pending state to force
 it. Resolve the node's pending work through normal operation, stop cleanly and
 try a new backup. If verification fails, keep the affected copy for diagnosis

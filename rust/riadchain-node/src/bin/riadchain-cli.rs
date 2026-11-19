@@ -147,6 +147,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verify_backup_accepts_only_complete_valid_confirmation() {
+        let genesis = "01".repeat(48);
+        let anchor = "02".repeat(48);
+        let invalid_hash = "zz".repeat(48);
+        let base = [
+            "riadchain-cli",
+            "verify-backup",
+            "backup",
+            "--genesis",
+            &genesis,
+        ];
+        assert!(Cli::try_parse_from(base).is_ok());
+        assert!(
+            Cli::try_parse_from(base.into_iter().chain([
+                "--confirmed-height",
+                "42",
+                "--confirmed-hash",
+                &anchor
+            ]))
+            .is_ok()
+        );
+        for additional in [
+            &["--confirmed-height", "42"][..],
+            &["--confirmed-hash", &anchor],
+            &["--confirmed-height", "0", "--confirmed-hash", &anchor],
+            &["--confirmed-height", "42", "--confirmed-hash", "02"],
+            &[
+                "--confirmed-height",
+                "42",
+                "--confirmed-hash",
+                &invalid_hash,
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(base.into_iter().chain(additional.iter().copied())).is_err()
+            );
+        }
+    }
+
+    #[test]
     fn the_cli_exposes_only_native_operator_commands() {
         for args in [
             &["riadchain-cli", "setup-capabilities"][..],

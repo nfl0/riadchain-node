@@ -733,6 +733,12 @@ pub enum OperatorCommand {
         /// Expected 48-byte signed genesis digest in hexadecimal.
         #[arg(long)]
         genesis: String,
+        /// Height of an independently retained ordinary block (not genesis).
+        #[arg(long, requires = "confirmed_hash")]
+        confirmed_height: Option<NonZeroU64>,
+        /// Full 48-byte independently retained ordinary block hash in hex.
+        #[arg(long, requires = "confirmed_height", value_parser = parse_confirmed_hash)]
+        confirmed_hash: Option<Hash>,
     },
     /// Restore a verified backup with the original, separately retained credentials.
     Restore {
@@ -832,6 +838,8 @@ impl OperatorCommand {
             Self::VerifyBackup {
                 backup: source,
                 genesis,
+                confirmed_height,
+                confirmed_hash,
             } => {
                 let mut pin = [0; 48];
                 hex::decode_to_slice(genesis, &mut pin).map_err(|_| {
@@ -840,7 +848,17 @@ impl OperatorCommand {
                         "expected the 48-byte trusted genesis digest in hex",
                     )
                 })?;
-                backup::verify(&source, pin)?
+                let confirmed = match (confirmed_height, confirmed_hash) {
+                    (Some(height), Some(hash)) => Some((height.get(), hash)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(NodeError::invalid(
+                            "confirmation",
+                            "provide both --confirmed-height and --confirmed-hash",
+                        ));
+                    }
+                };
+                backup::verify(&source, pin, confirmed)?
             }
             Self::Restore {
                 backup: source,
@@ -856,13 +874,8 @@ impl OperatorCommand {
                 confirmed_height,
                 confirmed_hash,
             } => {
-                let mut hash = [0; 48];
-                hex::decode_to_slice(confirmed_hash, &mut hash).map_err(|_| {
-                    NodeError::invalid(
-                        "confirmed_hash",
-                        "expected the full 48-byte confirmed block hash in hex",
-                    )
-                })?;
+                let hash = parse_confirmed_hash(&confirmed_hash)
+                    .map_err(|error| NodeError::invalid("confirmed_hash", error))?;
                 backup::restore_from_peer(
                     &source,
                     &credentials,
@@ -916,6 +929,13 @@ impl OperatorCommand {
         };
         print_json(&result)
     }
+}
+
+fn parse_confirmed_hash(value: &str) -> std::result::Result<Hash, &'static str> {
+    let mut hash = [0; 48];
+    hex::decode_to_slice(value, &mut hash)
+        .map_err(|_| "expected the full 48-byte confirmed block hash in hex")?;
+    Ok(hash)
 }
 
 fn node_path(path: &Path) -> Result<&str> {
