@@ -1,0 +1,72 @@
+name: Debian package qualification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/debian.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'packaging/**'
+      - 'proto/**'
+      - 'rust/**'
+      - 'scripts/build-node-deb.sh'
+      - 'scripts/package-notices.py'
+      - 'LICENSE'
+
+permissions:
+  contents: read
+
+jobs:
+  trixie-amd64:
+    runs-on: ubuntu-24.04
+    container: rust:1.97.1-trixie@sha256:4277ce860337f6cfa1b679891bbf689a447f4b3f4f55701742614ad31321cee7
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Debian build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends binutils build-essential cmake dpkg-dev perl pkg-config python3
+      - name: Build the exact package inputs
+        run: |
+          target=x86_64-unknown-linux-gnu
+          cargo fetch --locked --target "$target"
+          cargo build --locked --offline --release --target "$target" -p riadchain-node \
+            --bin riadchaind --bin riadchain-cli
+      - name: Build and inspect the package without installing it
+        run: |
+          target=x86_64-unknown-linux-gnu
+          build_dir="target/$target/release"
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          ./scripts/build-node-deb.sh --binaries-dir "$build_dir" --output-dir "$work/debs"
+          shopt -s nullglob
+          packages=("$work"/debs/*.deb)
+          test "${#packages[@]}" -eq 1
+          deb="${packages[0]}"
+          test "$(dpkg-deb --field "$deb" Package)" = riadchain-node
+          test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+          dpkg-deb --field "$deb" Depends | grep -F 'libc6 (>= '
+          dpkg-deb --extract "$deb" "$work/unpacked"
+          cmp "$build_dir/riadchaind" "$work/unpacked/usr/bin/riadchaind"
+          cmp "$build_dir/riadchain-cli" "$work/unpacked/usr/bin/riadchain-cli"
+          docs="$work/unpacked/usr/share/doc/riadchain-node"
+          cmp LICENSE "$docs/copyright"
+          test -s "$docs/rust/COPYRIGHT-library.html"
+          grep -Fx "Native target: $target" "$docs/THIRD-PARTY-NOTICES.txt"
+          hash="$(sha256sum Cargo.lock | cut -d ' ' -f 1)"
+          grep -Fx "Cargo.lock SHA-256: $hash" "$docs/THIRD-PARTY-NOTICES.txt"
+          for crate in aws-lc-sys libsqlite3-sys ring zstd-sys; do
+            grep -F "=== $crate " "$docs/THIRD-PARTY-NOTICES.txt"
+          done
+          # An identical rebuild must match the existing artifact byte-for-byte.
+          before="$(sha256sum "$deb")"
+          ./scripts/build-node-deb.sh --binaries-dir "$build_dir" --output-dir "$work/debs"
+          test "$(sha256sum "$deb")" = "$before"

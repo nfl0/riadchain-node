@@ -24,7 +24,8 @@ Options:
   --target-release NAME   Require this Debian builder codename (default: trixie)
   -h, --help              Show this help
 
-Build tools: bash, Python 3.11+, binutils, dpkg-dev, coreutils.
+Build tools: bash, Python 3.11+, binutils, dpkg-dev, coreutils, Cargo and rustc.
+The native Rust toolchain and locked dependency sources must be cached beforehand.
 Version comes from rust/riadchain-node/Cargo.toml; both binaries must match it.
 Dynamic library requirements are resolved by dpkg-shlibdeps in the builder.
 An existing version/revision/release/architecture filename is never overwritten.
@@ -51,7 +52,7 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || fail 'SOURCE_DATE_EPOCH must be a nonnegative integer'
 export LC_ALL=C
 
-for tool in python3 readelf dpkg-deb dpkg-shlibdeps dpkg-architecture timeout; do
+for tool in python3 cargo rustc readelf dpkg-deb dpkg-shlibdeps dpkg-architecture timeout; do
   command -v "$tool" >/dev/null || fail "missing build tool: $tool"
 done
 [[ -f /etc/os-release ]] || fail 'Debian builder identification is missing'
@@ -102,6 +103,8 @@ done
 install -m 0644 "$TEMPLATES/riadchaind.service" "$package/usr/lib/systemd/system/riadchaind.service"
 install -m 0644 "$TEMPLATES/node.toml.example" "$package/usr/share/riadchain/node.toml.example"
 install -m 0644 "$ROOT/LICENSE" "$package/usr/share/doc/riadchain-node/copyright"
+python3 "$ROOT/scripts/package-notices.py" --offline \
+  --output-dir "$package/usr/share/doc/riadchain-node"
 for script in postinst prerm postrm; do
   install -m 0755 "$TEMPLATES/$script" "$package/DEBIAN/$script"
 done

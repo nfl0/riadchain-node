@@ -16,6 +16,9 @@ RUN cargo chef prepare --recipe-path recipe.json \
   && find rust -name Cargo.toml -exec cp --parents {} /workspace-manifests/ \;
 
 FROM chef AS builder
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends build-essential cmake perl pkg-config python3 \
+  && rm -rf /var/lib/apt/lists/*
 COPY --from=planner /src/recipe.json ./recipe.json
 RUN cargo chef cook --locked --release -p riadchain-node --bins --recipe-path recipe.json
 # Restore original versions after cargo-chef's normalized skeleton manifests.
@@ -26,6 +29,8 @@ COPY rust/riadchain-node/src ./rust/riadchain-node/src
 COPY rust/riadchain-node/build.rs ./rust/riadchain-node/build.rs
 COPY proto ./proto
 RUN cargo build --locked --release -p riadchain-node --bins
+COPY scripts/package-notices.py ./scripts/
+RUN python3 scripts/package-notices.py --output-dir /src/package-docs
 
 FROM debian:bookworm-slim
 
@@ -38,6 +43,8 @@ RUN groupadd --gid 1000 riadchain \
 
 COPY --from=builder --chown=1000:1000 /src/target/release/riadchaind /usr/local/bin/riadchaind
 COPY --from=builder --chown=1000:1000 /src/target/release/riadchain-cli /usr/local/bin/riadchain-cli
+COPY LICENSE /usr/local/share/doc/riadchain-node/LICENSE
+COPY --from=builder /src/package-docs/ /usr/local/share/doc/riadchain-node/
 COPY --chown=1000:1000 packaging/node.toml /etc/riadchain/node.toml
 COPY packaging/volume-init.sh /usr/local/bin/riadchain-volume-init
 RUN mkdir -p /var/lib/riadchain /etc/riadchain \
