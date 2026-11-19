@@ -8,6 +8,17 @@ rpc-token
 rpc.token
 .env
 .env.*
+**/node.toml
+!packaging/node.toml
+**/node.json
+**/rpc-token
+**/rpc.token
+**/peer.seed
+**/producer.seed
+**/.node.lock
+**/.standalone-genesis-producer
+**/.env
+**/.env.*
 **/*.key
 **/*.pem
 **/*.p12

@@ -69,6 +69,9 @@ target/release/riadchain-cli --config /absolute/path/node.toml healthcheck
 Relative paths resolve against the configuration directory. Legacy runtime
 environment overrides are rejected. Do not commit the generated directories,
 genesis reports, tokens, backups or actual deployment configuration.
+Before storing anything irreplaceable, make and verify an offline backup as
+described in [backup and recovery](docs/OPERATIONS.md). Keep the original node
+credentials separately; a backup does not contain signing seeds.
 
 ## Verify
 
@@ -108,3 +111,6 @@ truth here; do not maintain another editable copy downstream.
 ## License
 
 The existing MIT license and crate license notices are preserved. See [LICENSE](LICENSE).
+
+See [contributing](CONTRIBUTING.md), [private vulnerability reporting](SECURITY.md),
+and the [release checklist](docs/RELEASING.md) before preparing a public release.
