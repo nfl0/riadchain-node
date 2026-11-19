@@ -63,13 +63,15 @@ assert_runtime_image() {
 }
 
 compose() {
-  if command -v podman-compose >/dev/null 2>&1; then
-    BUILDAH_FORMAT="${BUILDAH_FORMAT:-docker}" \
-      podman-compose --in-pod false -f "$COMPOSE_FILE" -p "$PROJECT_NAME" "$@"
-  else
-    BUILDAH_FORMAT="${BUILDAH_FORMAT:-docker}" \
-      podman compose -f "$COMPOSE_FILE" -p "$PROJECT_NAME" "$@"
-  fi
+  command -v podman-compose >/dev/null 2>&1 || {
+    echo "Devnet requires the podman-compose provider; install podman-compose" >&2
+    return 127
+  }
+  # 1.0/1.1 use type=bool: text "false" or "0" is True. Empty disables pods.
+  # Newer releases resolve empty through the YAML x-podman.in_pod: false.
+  # Do not select an arbitrary `podman compose` provider with other defaults.
+  BUILDAH_FORMAT="${BUILDAH_FORMAT:-docker}" \
+    podman-compose --in-pod= -f "$COMPOSE_FILE" -p "$PROJECT_NAME" "$@"
 }
 
 containers_exist() {
@@ -234,11 +236,17 @@ diagnostics() {
   # Read only bounded, non-secret runtime identity and cgroup information.
   # These diagnostics do not mount host cgroups, grant privileges or relax
   # memory admission when a container cannot see its unified hierarchy.
-  podman info --format 'cgroup version={{.Host.CgroupVersion}} manager={{.Host.CgroupManager}}' || true
+  podman info --format 'cgroup version={{.Host.CgroupsVersion}} manager={{.Host.CgroupManager}}' || true
   for container in "$VALIDATOR" "$BACKUP"; do
+    if ! podman container exists "$container" 2>/dev/null; then
+      echo "$container was not created"
+      continue
+    fi
     podman inspect --type container --format '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}} image={{.Image}}' "$container" || true
     podman logs --tail 100 "$container" || true
-    podman exec "$container" sh -c 'cat /proc/self/cgroup; grep " - cgroup2 " /proc/self/mountinfo' || true
+    if [ "$(podman inspect --type container --format '{{.State.Running}}' "$container")" = true ]; then
+      podman exec "$container" sh -c 'cat /proc/self/cgroup; grep " - cgroup2 " /proc/self/mountinfo' || true
+    fi
   done
 }
 

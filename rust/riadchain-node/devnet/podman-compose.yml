@@ -1,3 +1,8 @@
+# Keep separate user namespaces: Podman cannot combine --pod with keep-id.
+# Newer podman-compose resolves an empty --in-pod value through this setting.
+x-podman:
+  in_pod: false
+
 services:
   validator:
     image: ${RIADCHAIN_DEVNET_IMAGE:?build the devnet image first}

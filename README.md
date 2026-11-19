@@ -96,8 +96,8 @@ The runner stores local state in `.tmp/network-devnet`. `clean` deletes that
 devnet's state and identities; it is not an ordinary stop command.
 
 The `Native checks` workflow runs format, Clippy, native tests and release build
-on pushes and pull requests. A manual dispatch or a tag beginning with `v`
-also runs the container devnet. If startup fails, use the runner's
+on pushes to `main` and on pull requests. A manual dispatch or a tag beginning
+with `v` also runs the container devnet. If startup fails, use the runner's
 `diagnostics` command to inspect the running image and cgroup visibility.
 A passing native job alone does not qualify a runtime image, a Debian package
 or production deployment. There is no automatic artifact publication.

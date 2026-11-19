@@ -4,6 +4,7 @@ Mock only external commands. In particular, do not extract shell functions into
 another script: that changes $0 and can hide workspace/path regressions.
 """
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -46,12 +47,17 @@ elif name == "podman":
     if args[0] == "image":
         print(os.environ.get("MOCK_TAG_IMAGE", image))
     elif args[0] == "inspect":
+        if args[args.index("--format") + 1] == "{{.State.Running}}":
+            print("false" if os.environ.get("MOCK_STOPPED") == args[-1] else "true")
+            sys.exit(0)
         if "State.Running" in " ".join(args):
             actual = os.environ.get("MOCK_BACKUP_IMAGE", image) if args[-1].endswith("backup") else image
             running = "false" if os.environ.get("MOCK_STOPPED") == args[-1] else "true"
             print(actual, running)
         else:
             print("fixture-container running exit=0 image=" + image)
+    elif args[0] == "container" and args[1] == "exists":
+        sys.exit(1 if os.environ.get("MOCK_MISSING_CONTAINERS") else 0)
     elif args[0] == "build":
         pathlib.Path(args[args.index("--iidfile") + 1]).write_text(image + "\n")
     elif args[0] == "create":
@@ -166,6 +172,47 @@ class DevnetRunnerTests(unittest.TestCase):
         self.assertEqual(compose["image"], IMAGE)
         self.assertEqual((self.fixture / "rpc-token").stat().st_mode & 0o777, 0o600)
         self.assertFalse(any(self.fixture.glob("runtime-build.*")))
+
+    def test_compose_disables_pods_with_ubuntu_noble_boolean_parser(self):
+        result = self.run_script("start", RIADCHAIN_DEVNET_IMAGE_ID=IMAGE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compose, = [row for row in self.commands() if row["command"] == "podman-compose" and "up" in row["args"]]
+        # Official v1.0.6 _init_global_parser uses type=bool, not a text-to-bool
+        # converter. Both "false" and "0" incorrectly enable pods on Ubuntu 24.04.
+        # https://github.com/containers/podman-compose/blob/v1.0.6/podman_compose.py
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--in-pod", type=bool, default=False)
+        parsed, _ = parser.parse_known_args(compose["args"])
+        self.assertFalse(parsed.in_pod)
+        self.assertIn("--in-pod=", compose["args"])
+        compose_source = (ROOT / "rust/riadchain-node/devnet/podman-compose.yml").read_text()
+        self.assertIn("x-podman:\n  in_pod: false\n", compose_source)
+        self.assertEqual(compose_source.count("userns_mode: keep-id:uid=1000,gid=1000"), 2)
+
+    def test_missing_provider_does_not_select_an_ambiguous_wrapper(self):
+        mock_dir = Path(self.env["PATH"].split(os.pathsep)[0])
+        (mock_dir / "podman-compose").unlink()
+        for name in ["sh", "dirname"]:
+            (mock_dir / name).symlink_to(shutil.which(name))
+        result = self.run_script("status", PATH=str(mock_dir))
+        self.assertEqual(result.returncode, 127, result.stderr)
+        self.assertIn("requires the podman-compose provider", result.stderr)
+        self.assertEqual(self.commands(), [])
+
+    def test_diagnostics_skip_containers_that_were_never_created(self):
+        result = self.run_script("diagnostics", MOCK_MISSING_CONTAINERS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.commands()
+        info, = [row for row in commands if row["args"][0] == "info"]
+        self.assertIn(".Host.CgroupsVersion", info["args"][-1])
+        self.assertFalse(any(row["args"][0] in ["inspect", "logs", "exec"] for row in commands))
+        self.assertEqual(result.stdout.count("was not created"), 2)
+
+    def test_diagnostics_do_not_exec_into_stopped_containers(self):
+        result = self.run_script("diagnostics", MOCK_STOPPED="riadchain-backup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        execs = [row["args"][1] for row in self.commands() if row["args"][0] == "exec"]
+        self.assertEqual(execs, ["riadchain-validator"])
 
     def test_build_route_records_its_exact_image(self):
         result = self.run_script("start")
