@@ -14,10 +14,53 @@ VALIDATOR_IP=172.29.251.2
 BACKUP_IP=172.29.251.3
 NETWORK_MANIFEST="$TMP_DIR/network.json"
 NETWORK_TOKEN="$TMP_DIR/rpc-token"
+RUNTIME_IMAGE="$TMP_DIR/runtime-image.id"
 export RIADCHAIN_DEVNET_IMAGE="$IMAGE_TAG"
 export RIADCHAIN_VALIDATOR_RPC_PORT="${RIADCHAIN_VALIDATOR_RPC_PORT:-19545}"
 export RIADCHAIN_BACKUP_RPC_PORT="${RIADCHAIN_BACKUP_RPC_PORT:-19546}"
 export RIADCHAIN_DEVNET_FIXTURE_DIR="$TMP_DIR"
+
+validate_ports() {
+  for port in "$RIADCHAIN_VALIDATOR_RPC_PORT" "$RIADCHAIN_BACKUP_RPC_PORT"; do
+    case "$port" in
+      ''|*[!0-9]*) echo "Devnet RPC ports must be integers from 1 to 65535" >&2; return 1 ;;
+    esac
+    if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+      echo "Devnet RPC ports must be integers from 1 to 65535" >&2
+      return 1
+    fi
+  done
+  if [ "$RIADCHAIN_VALIDATOR_RPC_PORT" -eq "$RIADCHAIN_BACKUP_RPC_PORT" ]; then
+    echo "Devnet nodes require distinct RPC ports" >&2
+    return 1
+  fi
+}
+
+validate_image_id() {
+  image_hex="${1#sha256:}"
+  case "$1" in
+    sha256:*) ;;
+    *) echo "Devnet image requires a full sha256 config ID" >&2; return 1 ;;
+  esac
+  case "$image_hex" in
+    ''|*[!0-9a-f]*) echo "Devnet image requires a full sha256 config ID" >&2; return 1 ;;
+  esac
+  if [ "${#image_hex}" -ne 64 ]; then
+    echo "Devnet image requires a full sha256 config ID" >&2
+    return 1
+  fi
+}
+
+assert_runtime_image() {
+  validate_image_id "$1"
+  for container in "$VALIDATOR" "$BACKUP"; do
+    actual="$(podman inspect --type container --format '{{.Image}} {{.State.Running}}' "$container")"
+    case "$actual" in
+      "$1 true"|"${1#sha256:} true") ;;
+      *) echo "$container is not running the selected devnet image; run start and inspect diagnostics" >&2; return 1 ;;
+    esac
+  done
+}
 
 compose() {
   if command -v podman-compose >/dev/null 2>&1; then
@@ -49,18 +92,7 @@ build_runtime() {
     # CI loads its cached production build once. Only an explicit immutable
     # config ID may select that build; a missing or changed tag fails closed.
     image_id="$RIADCHAIN_DEVNET_IMAGE_ID"
-    image_hex="${image_id#sha256:}"
-    case "$image_id" in
-      sha256:*) ;;
-      *) echo "Prebuilt devnet image requires a full sha256 config ID" >&2; return 1 ;;
-    esac
-    case "$image_hex" in
-      ''|*[!0-9a-f]*) echo "Prebuilt devnet image requires a full sha256 config ID" >&2; return 1 ;;
-    esac
-    if [ "${#image_hex}" -ne 64 ]; then
-      echo "Prebuilt devnet image requires a full sha256 config ID" >&2
-      return 1
-    fi
+    validate_image_id "$image_id"
     loaded_id="$(podman image inspect --format '{{.Id}}' "$IMAGE_TAG")"
     if [ "${loaded_id#sha256:}" != "$image_hex" ]; then
       echo "Loaded devnet image does not match the selected config ID" >&2
@@ -74,6 +106,8 @@ build_runtime() {
       --file "$WORKSPACE/Dockerfile" "$WORKSPACE" >&2
     image_id="$(cat "$build_dir/image.id")"
   fi
+  image_id="sha256:${image_id#sha256:}"
+  validate_image_id "$image_id"
   extract_container="$(podman create "$image_id")"
   for binary in riadchaind riadchain-cli; do
     podman cp --archive=false "$extract_container:/usr/local/bin/$binary" "$build_dir/$binary" >&2
@@ -141,17 +175,27 @@ wait_ready() {
     sleep 1
   done
   echo "Timed out waiting for $1" >&2
+  # Surface the actual admission/storage error rather than suggesting that a
+  # timeout is a consensus failure. Never disable the node's fail-closed guard.
+  node_read "$1" healthcheck >&2 || true
+  podman logs --tail 50 "$1" >&2 || true
   return 1
 }
 
 start() {
+  validate_ports
   RIADCHAIN_DEVNET_IMAGE="$(build_runtime)"
   export RIADCHAIN_DEVNET_IMAGE
   prepare_network
   compose up -d --force-recreate
+  assert_runtime_image "$RIADCHAIN_DEVNET_IMAGE"
   wait_ready "$VALIDATOR"
   wait_ready "$BACKUP"
   status
+  # A later test invocation must verify these exact running binaries, not a
+  # mutable tag or unrelated containers left on the same local RPC ports.
+  printf '%s\n' "$RIADCHAIN_DEVNET_IMAGE" > "$RUNTIME_IMAGE.pending"
+  mv -- "$RUNTIME_IMAGE.pending" "$RUNTIME_IMAGE"
 }
 
 stop() {
@@ -169,13 +213,33 @@ status() {
 }
 
 test_devnet() {
+  validate_ports
+  [ -f "$RUNTIME_IMAGE" ] || {
+    echo "No qualified devnet start is recorded; run start first" >&2
+    return 1
+  }
+  assert_runtime_image "$(cat "$RUNTIME_IMAGE")"
   network_identity
+  node_read "$VALIDATOR" healthcheck
+  node_read "$BACKUP" healthcheck
   export RIADCHAIN_VALIDATOR_RPC="http://127.0.0.1:$RIADCHAIN_VALIDATOR_RPC_PORT"
   export RIADCHAIN_BACKUP_RPC="http://127.0.0.1:$RIADCHAIN_BACKUP_RPC_PORT"
   RIADCHAIN_NODE_AUTH_TOKEN="$(cat "$NETWORK_TOKEN")"
   export RIADCHAIN_NODE_AUTH_TOKEN
   cargo test --locked --manifest-path "$WORKSPACE/Cargo.toml" \
     -p riadchain-node --test live_devnet -- --ignored --nocapture
+}
+
+diagnostics() {
+  # Read only bounded, non-secret runtime identity and cgroup information.
+  # These diagnostics do not mount host cgroups, grant privileges or relax
+  # memory admission when a container cannot see its unified hierarchy.
+  podman info --format 'cgroup version={{.Host.CgroupVersion}} manager={{.Host.CgroupManager}}' || true
+  for container in "$VALIDATOR" "$BACKUP"; do
+    podman inspect --type container --format '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}} image={{.Image}}' "$container" || true
+    podman logs --tail 100 "$container" || true
+    podman exec "$container" sh -c 'cat /proc/self/cgroup; grep " - cgroup2 " /proc/self/mountinfo' || true
+  done
 }
 
 case "${1:-start}" in
@@ -195,8 +259,9 @@ case "${1:-start}" in
     esac
     ;;
   test) test_devnet ;;
+  diagnostics) diagnostics ;;
   *)
-    echo "usage: $0 {start|stop|restart|clean|status|logs [validator|backup]|test}" >&2
+    echo "usage: $0 {start|stop|restart|clean|status|logs [validator|backup]|test|diagnostics}" >&2
     exit 1
     ;;
 esac

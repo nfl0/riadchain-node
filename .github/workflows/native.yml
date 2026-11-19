@@ -1,9 +1,15 @@
 name: Native checks
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.container_only && 'Container-only runtime check (not full qualification)' || 'Native checks and selected qualification' }}
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      container_only:
+        description: Run only container/devnet (does not qualify native checks)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,6 +24,7 @@ env:
 
 jobs:
   native:
+    if: github.event_name != 'workflow_dispatch' || !inputs.container_only
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -34,7 +41,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Native tests
-        run: cargo test --locked --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets --no-fail-fast
+      - name: Devnet runner regressions
+        run: python3 -m unittest discover -s tests/ci -p 'test_*.py' -v
       - name: Release binaries
         run: |
           cargo build --locked --release -p riadchain-node --bins
@@ -48,10 +57,19 @@ jobs:
           for script in packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm; do
             sh -n "$script"
           done
+      - name: Diagnose native runtime failures
+        if: failure()
+        run: |
+          # Report the visible hierarchy; never relax admission to pass CI.
+          cat /proc/self/cgroup
+          grep ' - cgroup2 ' /proc/self/mountinfo || true
+          grep '^MemAvailable:' /proc/meminfo || true
 
   container-devnet:
-    if: github.event_name == 'workflow_dispatch'
-    needs: native
+    # Qualification is explicit or attached to a release tag. Ordinary source
+    # pushes/PRs do not pay for another release build on a second ABI baseline.
+    # Run in parallel with native checks; neither result substitutes for the other.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -69,9 +87,7 @@ jobs:
         run: ./rust/riadchain-node/devnet/devnet.sh test
       - name: Diagnose a failed devnet
         if: failure()
-        run: |
-          podman logs --tail 100 riadchain-validator || true
-          podman logs --tail 100 riadchain-backup || true
+        run: ./rust/riadchain-node/devnet/devnet.sh diagnostics
       - name: Stop devnet
         if: always()
         run: ./rust/riadchain-node/devnet/devnet.sh stop
