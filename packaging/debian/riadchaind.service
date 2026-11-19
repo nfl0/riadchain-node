@@ -1,0 +1,51 @@
+[Unit]
+Description=Riadchain private network node
+Documentation=https://docs.riadchain.com/
+Wants=network-online.target
+After=network-online.target zfs-mount.service var-lib-riadchain.mount
+RequiresMountsFor=/var/lib/riadchain
+BindsTo=var-lib-riadchain.mount
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=riadchain
+Group=riadchain
+WorkingDirectory=/var/lib/riadchain
+ExecStartPre=/usr/bin/riadchain-cli --config /etc/riadchain/node.toml config check-storage
+ExecStart=/usr/bin/riadchaind --config /etc/riadchain/node.toml
+Restart=on-failure
+RestartPreventExitStatus=75
+RestartSec=5s
+TimeoutStartSec=90s
+TimeoutStopSec=120s
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=riadchaind
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/riadchain
+PrivateTmp=yes
+# ZFS storage preflight needs its query device; ext4 verifies device metadata only.
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/zfs rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

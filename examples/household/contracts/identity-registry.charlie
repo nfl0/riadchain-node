@@ -1,0 +1,249 @@
+: identitySlot
+  { name }
+  "identity:" name string-concat exit
+  ;
+
+: indexSlot
+  { index }
+  "identity-index:" index string-concat exit
+  ;
+
+: currentCount
+  "count" storage@ null? if
+    0 exit
+  then
+  "count" storage@ exit
+  ;
+
+: validIdentityName
+  { name }
+  name canonical-name? if name value-length 48 <= not not else false then if name "." string-contains? not not not else false then exit
+  ;
+
+: validKind
+  { kind }
+  kind "person" = if true else kind "device" = not not then if true else kind "service" = not not then if true else kind "node" = not not then exit
+  ;
+
+: validateNames
+  { items maximum itemMaximum }
+  items value-list? "Expected a list" require
+  items value-length maximum <= "List limit exceeded" require
+  0
+  { index }
+  begin
+    index items value-length < while
+    items index value-index@
+    { item }
+    item typeof "string" = if item canonical-name? not not else false then if item value-length itemMaximum <= not not else false then "Invalid list item" require
+    index 1 +
+    { duplicateIndex }
+    begin
+      duplicateIndex items value-length < while
+      item items duplicateIndex value-index@ not= "Duplicate list item" require
+      duplicateIndex 1 + set> duplicateIndex
+    repeat
+    index 1 + set> index
+  repeat
+  true exit
+  ;
+
+: validateProfile
+  { label kind signingAddress roles tags metadata capabilityRefs }
+  label value-length 0 > if label value-length 80 <= not not else false then "Invalid identity label" require
+  kind validKind "Invalid identity kind" require
+  signingAddress null? if true else signingAddress typeof "string" = if signingAddress account-address? not not else false then not not then "Invalid signing address" require
+  metadata value-length 512 <= "Identity metadata too long" require
+  roles 8 64 validateNames
+  { validRoles }
+  tags 12 64 validateNames
+  { validTags }
+  capabilityRefs 16 64 validateNames
+  { validCapabilityRefs }
+  validRoles if validTags not not else false then if validCapabilityRefs not not else false then exit
+  ;
+
+: register
+  { name label kind signingAddress roles tags metadata capabilityRefs }
+  name validIdentityName "Invalid identity name" require
+  label kind signingAddress roles tags metadata capabilityRefs validateProfile
+  { valid }
+  valid "Invalid identity profile" require
+  name identitySlot storage@ null? "Identity name already exists" require
+  currentCount
+  { count }
+  count 256 < "Identity registry is full" require
+  count 1 +
+  { index }
+  value-record dup name swap "name" value! dup msg-sender@ swap "controller" value! dup label swap "label" value! dup kind swap "kind" value! dup signingAddress swap "signingAddress" value! dup roles swap "roles" value! dup tags swap "tags" value! dup metadata swap "metadata" value! dup capabilityRefs swap "capabilityRefs" value! dup "active" swap "status" value! dup index swap "index" value! dup 1 swap "revision" value! dup block-index@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name identitySlot store-storage
+  name index indexSlot store-storage
+  index "count" store-storage
+  value-record
+  dup name swap "name" value!
+  dup msg-sender@ swap "controller" value!
+  dup kind swap "kind" value!
+  "IdentityRegistered" emit-event
+  entry exit
+  ;
+
+: update
+  { name label kind signingAddress roles tags metadata capabilityRefs }
+  name validIdentityName "Invalid identity name" require
+  label kind signingAddress roles tags metadata capabilityRefs validateProfile
+  { valid }
+  valid "Invalid identity profile" require
+  name identitySlot storage@
+  { existing }
+  existing null? not "Identity not found" require
+  existing "status" value@ "active" = "Identity is revoked" require
+  existing "controller" value@ msg-sender@ = "Only the controller can update identity" require
+  existing "revision" value@ 1 +
+  { revision }
+  value-record dup existing "name" value@ swap "name" value! dup existing "controller" value@ swap "controller" value! dup label swap "label" value! dup kind swap "kind" value! dup signingAddress swap "signingAddress" value! dup roles swap "roles" value! dup tags swap "tags" value! dup metadata swap "metadata" value! dup capabilityRefs swap "capabilityRefs" value! dup existing "status" value@ swap "status" value! dup existing "index" value@ swap "index" value! dup revision swap "revision" value! dup existing "createdAtBlock" value@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name identitySlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup msg-sender@ swap "controller" value!
+  dup revision swap "revision" value!
+  "IdentityUpdated" emit-event
+  entry exit
+  ;
+
+: transferControl
+  { name controller }
+  name validIdentityName "Invalid identity name" require
+  controller canonical-address? "New controller must use canonical lowercase address form" require
+  name identitySlot storage@
+  { existing }
+  existing null? not "Identity not found" require
+  existing "status" value@ "active" = "Identity is revoked" require
+  existing "controller" value@ msg-sender@ = "Only the controller can transfer identity" require
+  controller existing "controller" value@ not= "Controller is unchanged" require
+  existing "revision" value@ 1 +
+  { revision }
+  value-record dup existing "name" value@ swap "name" value! dup controller swap "controller" value! dup existing "label" value@ swap "label" value! dup existing "kind" value@ swap "kind" value! dup existing "signingAddress" value@ swap "signingAddress" value! dup existing "roles" value@ swap "roles" value! dup existing "tags" value@ swap "tags" value! dup existing "metadata" value@ swap "metadata" value! dup existing "capabilityRefs" value@ swap "capabilityRefs" value! dup existing "status" value@ swap "status" value! dup existing "index" value@ swap "index" value! dup revision swap "revision" value! dup existing "createdAtBlock" value@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name identitySlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup existing "controller" value@ swap "previousController" value!
+  dup controller swap "controller" value!
+  "IdentityControllerTransferred" emit-event
+  entry exit
+  ;
+
+: revoke
+  { name }
+  name validIdentityName "Invalid identity name" require
+  name identitySlot storage@
+  { existing }
+  existing null? not "Identity not found" require
+  existing "status" value@ "active" = "Identity is already revoked" require
+  existing "controller" value@ msg-sender@ = "Only the controller can revoke identity" require
+  existing "revision" value@ 1 +
+  { revision }
+  value-record dup existing "name" value@ swap "name" value! dup existing "controller" value@ swap "controller" value! dup existing "label" value@ swap "label" value! dup existing "kind" value@ swap "kind" value! dup existing "signingAddress" value@ swap "signingAddress" value! dup existing "roles" value@ swap "roles" value! dup existing "tags" value@ swap "tags" value! dup existing "metadata" value@ swap "metadata" value! dup existing "capabilityRefs" value@ swap "capabilityRefs" value! dup "revoked" swap "status" value! dup existing "index" value@ swap "index" value! dup revision swap "revision" value! dup existing "createdAtBlock" value@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name identitySlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup msg-sender@ swap "controller" value!
+  dup revision swap "revision" value!
+  "IdentityRevoked" emit-event
+  entry exit
+  ;
+
+: get
+  { name }
+  name validIdentityName "Invalid identity name" require
+  name identitySlot storage@ exit
+  ;
+
+: list
+  { cursor limit }
+  limit 0 > if limit 50 <= not not else false then "Invalid identity page size" require
+  currentCount
+  { count }
+  cursor count <= "Identity cursor exceeds registry" require
+  value-list
+  { entries }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor count < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    nextCursor indexSlot storage@
+    { name }
+    name identitySlot storage@
+    { entry }
+    entry entries value-push set> entries
+    selected 1 + set> selected
+  repeat
+  value-record dup entries swap "entries" value! dup nextCursor swap "nextCursor" value! dup nextCursor count < swap "hasMore" value! dup count swap "total" value! exit
+  ;
+
+: main
+  "method" msg@ case/
+    "register" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      "kind" msg@
+      dup typeof "string" = not if "Invalid argument kind: expected string" contract-throw then
+      "signingAddress" msg@
+      "roles" msg@
+      dup value-list? not if "Invalid argument roles: expected list" contract-throw then
+      "tags" msg@
+      dup value-list? not if "Invalid argument tags: expected list" contract-throw then
+      "metadata" msg@
+      dup typeof "string" = not if "Invalid argument metadata: expected string" contract-throw then
+      "capabilityRefs" msg@
+      dup value-list? not if "Invalid argument capabilityRefs: expected list" contract-throw then
+      register endof
+    "update" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      "kind" msg@
+      dup typeof "string" = not if "Invalid argument kind: expected string" contract-throw then
+      "signingAddress" msg@
+      "roles" msg@
+      dup value-list? not if "Invalid argument roles: expected list" contract-throw then
+      "tags" msg@
+      dup value-list? not if "Invalid argument tags: expected list" contract-throw then
+      "metadata" msg@
+      dup typeof "string" = not if "Invalid argument metadata: expected string" contract-throw then
+      "capabilityRefs" msg@
+      dup value-list? not if "Invalid argument capabilityRefs: expected list" contract-throw then
+      update endof
+    "transferControl" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "controller" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument controller: expected address" contract-throw then
+      transferControl endof
+    "revoke" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      revoke endof
+    "get" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      get endof
+    "list" of
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      list endof
+    default "Method not found" contract-throw
+  /case ;

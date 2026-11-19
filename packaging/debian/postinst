@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+    configure)
+        if ! getent group riadchain >/dev/null; then
+            addgroup --system riadchain
+        fi
+        if ! getent passwd riadchain >/dev/null; then
+            adduser --system --ingroup riadchain --home /var/lib/riadchain \
+                --no-create-home --disabled-login --gecos 'Riadchain node' riadchain
+        fi
+        # Refuse a conflicting privileged account rather than commandeering it.
+        account_uid="$(id -u riadchain)"
+        account_group="$(id -gn riadchain)"
+        if [ "$account_uid" -eq 0 ] || [ "$account_group" != riadchain ]; then
+            echo 'The riadchain account must be unprivileged with primary group riadchain.' >&2
+            exit 1
+        fi
+        if [ -L /etc/riadchain ] || { [ -e /etc/riadchain ] && [ ! -d /etc/riadchain ]; }; then
+            echo '/etc/riadchain must be a real directory, not a symbolic link.' >&2
+            exit 1
+        fi
+        if [ ! -d /etc/riadchain ]; then
+            install -d -o root -g riadchain -m 0750 /etc/riadchain
+        else
+            chown root:riadchain /etc/riadchain
+            chmod 0750 /etc/riadchain
+        fi
+        # Configuration, credentials and the data mount are operator-owned.
+        # Never initialize data, enable/start the service or restart it on upgrade.
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+        ;;
+esac
+
+exit 0

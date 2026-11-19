@@ -1,0 +1,44 @@
+: write
+  { value text }
+  value "current" store-storage
+  text "text" store-storage
+  value-record
+  dup value swap "value" value!
+  "Changed" emit-event
+  value exit
+  ;
+
+: fail
+  { value text }
+  value "current" store-storage
+  text "text" store-storage
+  value-record
+  dup value swap "value" value!
+  "Changed" emit-event
+  false "Expected resource probe failure" require
+  ;
+
+: read
+  "text" storage@ exit
+  ;
+
+: main
+  "method" msg@ case/
+    "write" of
+      "value" msg@
+      dup typeof "bigint" = not if "Invalid argument value: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument value: expected u64" contract-throw then
+      "text" msg@
+      dup typeof "string" = not if "Invalid argument text: expected string" contract-throw then
+      write endof
+    "fail" of
+      "value" msg@
+      dup typeof "bigint" = not if "Invalid argument value: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument value: expected u64" contract-throw then
+      "text" msg@
+      dup typeof "string" = not if "Invalid argument text: expected string" contract-throw then
+      fail endof
+    "read" of
+      read endof
+    default "Method not found" contract-throw
+  /case ;

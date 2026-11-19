@@ -1,0 +1,77 @@
+name: Native checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake perl pkg-config
+          rustup show active-toolchain
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Native tests
+        run: cargo test --locked --workspace --all-targets
+      - name: Release binaries
+        run: |
+          cargo build --locked --release -p riadchain-node --bins
+          target/release/riadchaind --version
+          target/release/riadchain-cli --version
+      - name: Shell syntax
+        run: |
+          sh -n packaging/volume-init.sh
+          sh -n rust/riadchain-node/devnet/devnet.sh
+          bash -n scripts/build-node-deb.sh
+          for script in packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm; do
+            sh -n "$script"
+          done
+
+  container-devnet:
+    if: github.event_name == 'workflow_dispatch'
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install devnet build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake perl pkg-config podman podman-compose jq
+          rustup show active-toolchain
+      - name: Build and start exact runtime image
+        run: ./rust/riadchain-node/devnet/devnet.sh start
+      - name: Check two-node production and synchronization
+        run: ./rust/riadchain-node/devnet/devnet.sh test
+      - name: Diagnose a failed devnet
+        if: failure()
+        run: |
+          podman logs --tail 100 riadchain-validator || true
+          podman logs --tail 100 riadchain-backup || true
+      - name: Stop devnet
+        if: always()
+        run: ./rust/riadchain-node/devnet/devnet.sh stop

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+        # Keep the account, config, keys and all chain/FILE bytes, including purge.
+        ;;
+esac
+
+exit 0

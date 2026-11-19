@@ -1,0 +1,356 @@
+: accountSlot
+  { owner }
+  "treasury-account:" owner string-concat exit
+  ;
+
+: allowanceSlot
+  { owner name }
+  "treasury-allowance:" owner string-concat ":" string-concat name string-concat exit
+  ;
+
+: allowanceIndexSlot
+  { owner index }
+  "treasury-allowance-index:" owner string-concat ":" string-concat index string-concat exit
+  ;
+
+: currentAccountCount
+  "accountCount" storage@ null? if
+    0 exit
+  then
+  "accountCount" storage@ exit
+  ;
+
+: validName
+  { name }
+  name canonical-name? if name value-length 48 <= not not else false then if name "." string-contains? not not not else false then exit
+  ;
+
+: accountRecord
+  { existing owner balanceValue approvalContractValue approvalAboveValue allowanceCountValue }
+  block-index@
+  { createdAtHeight }
+  existing null? not if
+    existing "createdAtHeight" value@ set> createdAtHeight
+  then
+  value-record dup owner swap "owner" value! dup balanceValue swap "balance" value! dup approvalContractValue swap "approvalContract" value! dup approvalAboveValue swap "approvalAbove" value! dup allowanceCountValue swap "allowanceCount" value! dup createdAtHeight swap "createdAtHeight" value! dup block-index@ swap "updatedAtHeight" value! exit
+  ;
+
+: existingAccount
+  { owner }
+  owner account-address? "Treasury owner must be an account address" require
+  owner accountSlot storage@
+  { account }
+  account null? not "Treasury account not found" require
+  account exit
+  ;
+
+: requireSpendAuthority
+  { account amount }
+  account "approvalContract" value@ null? not if amount account "approvalAbove" value@ > not not else false then if
+    msg-sender@ account "approvalContract" value@ = "Treasury withdrawal requires household approval" require
+  else
+    msg-sender@ account "owner" value@ = "Only the treasury owner can spend" require
+  then
+  true exit
+  ;
+
+: deposit
+  msg-value@ 0 > "Treasury deposit must be positive" require
+  msg-sender@ account-address? "Treasury depositor must be an account" require
+  msg-sender@ accountSlot storage@
+  { existing }
+  0
+  { allowanceCount }
+  null
+  { approvalContractValue }
+  0
+  { approvalAboveValue }
+  0
+  { previousBalance }
+  existing null? if
+    currentAccountCount
+    { count }
+    count 64 < "Treasury account limit reached" require
+    count 1 + "accountCount" store-storage
+  else
+    existing "allowanceCount" value@ set> allowanceCount
+    existing "approvalContract" value@ set> approvalContractValue
+    existing "approvalAbove" value@ set> approvalAboveValue
+    existing "balance" value@ set> previousBalance
+  then
+  previousBalance msg-value@ +
+  { balanceValue }
+  existing msg-sender@ balanceValue approvalContractValue approvalAboveValue allowanceCount accountRecord
+  { account }
+  account msg-sender@ accountSlot store-storage
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup msg-value@ swap "amount" value!
+  dup balanceValue swap "balance" value!
+  "TreasuryDeposited" emit-event
+  account exit
+  ;
+
+: configureApproval
+  { approvalContractValue approvalAbove }
+  msg-value@ 0 = "Treasury configuration does not accept value" require
+  msg-sender@ existingAccount
+  { existing }
+  approvalContractValue null? if true else approvalContractValue typeof "string" = if approvalContractValue contract-address? not not else false then not not then "Invalid treasury approval contract" require
+  approvalContractValue null? not if true else approvalAbove 0 = not not then "Disabled approval threshold must be zero" require
+  existing existing "owner" value@ existing "balance" value@ approvalContractValue approvalAbove existing "allowanceCount" value@ accountRecord
+  { account }
+  account msg-sender@ accountSlot store-storage
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup approvalContractValue swap "approvalContract" value!
+  dup approvalAbove swap "approvalAbove" value!
+  "TreasuryApprovalConfigured" emit-event
+  account exit
+  ;
+
+: withdraw
+  { owner recipient amount }
+  msg-value@ 0 = "Treasury withdrawal does not accept attached value" require
+  recipient canonical-address? "Invalid treasury recipient" require
+  amount 0 > "Treasury withdrawal must be positive" require
+  owner existingAccount
+  { existing }
+  existing amount requireSpendAuthority
+  { authorized }
+  authorized "Treasury withdrawal is unauthorized" require
+  existing "balance" value@ amount >= "Insufficient treasury balance" require
+  existing "balance" value@ amount -
+  { balanceValue }
+  existing existing "owner" value@ balanceValue existing "approvalContract" value@ existing "approvalAbove" value@ existing "allowanceCount" value@ accountRecord
+  { account }
+  account owner accountSlot store-storage
+  amount recipient transfer!
+  value-record
+  dup owner swap "owner" value!
+  dup recipient swap "recipient" value!
+  dup amount swap "amount" value!
+  dup balanceValue swap "balance" value!
+  "TreasuryWithdrawn" emit-event
+  account exit
+  ;
+
+: createAllowance
+  { owner name recipient totalLimit perClaimLimit expiresAtHeight label }
+  msg-value@ 0 = "Allowance creation does not accept attached value" require
+  name validName "Invalid treasury allowance name" require
+  recipient canonical-address? "Invalid allowance recipient" require
+  totalLimit 0 > if perClaimLimit 0 > not not else false then if perClaimLimit totalLimit <= not not else false then "Invalid allowance limits" require
+  expiresAtHeight block-index@ > "Allowance expiry must be in the future" require
+  expiresAtHeight block-index@ - 1000000 <= "Allowance lifetime is too long" require
+  label value-length 0 > if label value-length 128 <= not not else false then "Invalid allowance label" require
+  owner existingAccount
+  { existingAccountValue }
+  existingAccountValue totalLimit requireSpendAuthority
+  { authorized }
+  authorized "Allowance creation is unauthorized" require
+  owner name allowanceSlot storage@ null? "Treasury allowance already exists" require
+  existingAccountValue "allowanceCount" value@ 64 < "Treasury allowance limit reached" require
+  existingAccountValue "allowanceCount" value@ 1 +
+  { allowanceIndex }
+  value-record dup owner swap "owner" value! dup name swap "name" value! dup recipient swap "recipient" value! dup totalLimit swap "totalLimit" value! dup perClaimLimit swap "perClaimLimit" value! dup 0 swap "spent" value! dup "active" swap "status" value! dup label swap "label" value! dup allowanceIndex swap "index" value! dup block-index@ swap "createdAtHeight" value! dup block-index@ swap "updatedAtHeight" value! dup expiresAtHeight swap "expiresAtHeight" value!
+  { allowance }
+  allowance owner name allowanceSlot store-storage
+  name owner allowanceIndex allowanceIndexSlot store-storage
+  existingAccountValue owner existingAccountValue "balance" value@ existingAccountValue "approvalContract" value@ existingAccountValue "approvalAbove" value@ allowanceIndex accountRecord
+  { account }
+  account owner accountSlot store-storage
+  value-record
+  dup owner swap "owner" value!
+  dup name swap "name" value!
+  dup recipient swap "recipient" value!
+  dup totalLimit swap "totalLimit" value!
+  dup perClaimLimit swap "perClaimLimit" value!
+  dup expiresAtHeight swap "expiresAtHeight" value!
+  "AllowanceCreated" emit-event
+  allowance exit
+  ;
+
+: claimAllowance
+  { owner name amount }
+  msg-value@ 0 = "Allowance claim does not accept attached value" require
+  name validName "Invalid treasury allowance name" require
+  amount 0 > "Allowance claim must be positive" require
+  owner existingAccount
+  { account }
+  owner name allowanceSlot storage@
+  { existing }
+  existing null? not "Treasury allowance not found" require
+  existing "status" value@ "active" = "Treasury allowance is not active" require
+  block-index@ existing "expiresAtHeight" value@ <= "Treasury allowance expired" require
+  msg-sender@ existing "recipient" value@ = "Only the allowance recipient can claim" require
+  amount existing "perClaimLimit" value@ <= "Allowance per-claim limit exceeded" require
+  existing "spent" value@ amount + existing "totalLimit" value@ <= "Allowance total limit exceeded" require
+  account "balance" value@ amount >= "Insufficient treasury balance" require
+  existing "spent" value@ amount +
+  { spentValue }
+  value-record dup existing "owner" value@ swap "owner" value! dup existing "name" value@ swap "name" value! dup existing "recipient" value@ swap "recipient" value! dup existing "totalLimit" value@ swap "totalLimit" value! dup existing "perClaimLimit" value@ swap "perClaimLimit" value! dup spentValue swap "spent" value! dup existing "status" value@ swap "status" value! dup existing "label" value@ swap "label" value! dup existing "index" value@ swap "index" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup block-index@ swap "updatedAtHeight" value! dup existing "expiresAtHeight" value@ swap "expiresAtHeight" value!
+  { allowance }
+  account "balance" value@ amount -
+  { balanceValue }
+  account owner balanceValue account "approvalContract" value@ account "approvalAbove" value@ account "allowanceCount" value@ accountRecord
+  { updatedAccount }
+  allowance owner name allowanceSlot store-storage
+  updatedAccount owner accountSlot store-storage
+  amount existing "recipient" value@ transfer!
+  value-record
+  dup owner swap "owner" value!
+  dup name swap "name" value!
+  dup existing "recipient" value@ swap "recipient" value!
+  dup amount swap "amount" value!
+  dup spentValue swap "spent" value!
+  "AllowanceClaimed" emit-event
+  allowance exit
+  ;
+
+: revokeAllowance
+  { owner name }
+  msg-value@ 0 = "Allowance revocation does not accept attached value" require
+  name validName "Invalid treasury allowance name" require
+  msg-sender@ owner = "Only the treasury owner can revoke allowance" require
+  owner existingAccount
+  { ignoredAccount }
+  owner name allowanceSlot storage@
+  { existing }
+  existing null? not "Treasury allowance not found" require
+  existing "status" value@ "active" = "Treasury allowance is not active" require
+  value-record dup existing "owner" value@ swap "owner" value! dup existing "name" value@ swap "name" value! dup existing "recipient" value@ swap "recipient" value! dup existing "totalLimit" value@ swap "totalLimit" value! dup existing "perClaimLimit" value@ swap "perClaimLimit" value! dup existing "spent" value@ swap "spent" value! dup "revoked" swap "status" value! dup existing "label" value@ swap "label" value! dup existing "index" value@ swap "index" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup block-index@ swap "updatedAtHeight" value! dup existing "expiresAtHeight" value@ swap "expiresAtHeight" value!
+  { allowance }
+  allowance owner name allowanceSlot store-storage
+  value-record
+  dup owner swap "owner" value!
+  dup name swap "name" value!
+  "AllowanceRevoked" emit-event
+  allowance exit
+  ;
+
+: getAccount
+  { owner }
+  owner account-address? "Treasury owner must be an account address" require
+  owner accountSlot storage@ exit
+  ;
+
+: getAllowance
+  { owner name }
+  owner account-address? "Treasury owner must be an account address" require
+  name validName "Invalid treasury allowance name" require
+  owner name allowanceSlot storage@ exit
+  ;
+
+: listAllowances
+  { owner cursor limit }
+  owner existingAccount
+  { account }
+  limit 0 > if limit 50 <= not not else false then "Invalid allowance page size" require
+  cursor account "allowanceCount" value@ <= "Allowance cursor exceeds account" require
+  value-list
+  { allowances }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor account "allowanceCount" value@ < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    owner nextCursor allowanceIndexSlot storage@
+    { name }
+    owner name allowanceSlot storage@ allowances value-push set> allowances
+    selected 1 + set> selected
+  repeat
+  value-record dup allowances swap "allowances" value! dup nextCursor swap "nextCursor" value! dup nextCursor account "allowanceCount" value@ < swap "hasMore" value! dup account "allowanceCount" value@ swap "total" value! exit
+  ;
+
+: getBalance
+  { owner }
+  owner accountSlot storage@
+  { account }
+  account null? if
+    0 exit
+  then
+  account "balance" value@ exit
+  ;
+
+: main
+  "method" msg@ case/
+    "deposit" of
+      deposit endof
+    "configureApproval" of
+      "approvalContractValue" msg@
+      "approvalAbove" msg@
+      dup typeof "bigint" = not if "Invalid argument approvalAbove: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument approvalAbove: expected u64" contract-throw then
+      configureApproval endof
+    "withdraw" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "recipient" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument recipient: expected address" contract-throw then
+      "amount" msg@
+      dup typeof "bigint" = not if "Invalid argument amount: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument amount: expected u64" contract-throw then
+      withdraw endof
+    "createAllowance" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "recipient" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument recipient: expected address" contract-throw then
+      "totalLimit" msg@
+      dup typeof "bigint" = not if "Invalid argument totalLimit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument totalLimit: expected u64" contract-throw then
+      "perClaimLimit" msg@
+      dup typeof "bigint" = not if "Invalid argument perClaimLimit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument perClaimLimit: expected u64" contract-throw then
+      "expiresAtHeight" msg@
+      dup typeof "bigint" = not if "Invalid argument expiresAtHeight: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument expiresAtHeight: expected u64" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      createAllowance endof
+    "claimAllowance" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "amount" msg@
+      dup typeof "bigint" = not if "Invalid argument amount: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument amount: expected u64" contract-throw then
+      claimAllowance endof
+    "revokeAllowance" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      revokeAllowance endof
+    "getAccount" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      getAccount endof
+    "getAllowance" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      getAllowance endof
+    "listAllowances" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      listAllowances endof
+    "getBalance" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      getBalance endof
+    default "Method not found" contract-throw
+  /case ;

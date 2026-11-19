@@ -1,0 +1,691 @@
+{
+  "upstream_repository": "https://github.com/nfl0/riadchain",
+  "upstream_commit": "4b6f6b2d7db60563729b6c19e1b717596fac7e86",
+  "files": [
+    {
+      "path": "Dockerfile",
+      "upstream_git_blob": "485e79d710766e9f461954079433a08092aed1d7",
+      "upstream_sha256": "bbc2c51400d07732f620220de6eaa0a25b4bffd988cdb82625dfe0b1290d3721"
+    },
+    {
+      "path": "LICENSE",
+      "upstream_git_blob": "fb9d42ff0c6319c55be04c5c847a98d7853b4c43",
+      "upstream_sha256": "ff06e5c0e59f9b0465239615030a6e4f27b0664d799bba57ed46436fdac23ec7"
+    },
+    {
+      "path": "dapps/Checkpoint/contracts/checkpoint.charlie",
+      "upstream_git_blob": "3cd14546062975695ff290f271d455e7cd9aba2a",
+      "upstream_sha256": "dcbe043d62dfbab317fa5729b879cecc296f31d7b319b0a02c6982eb08aae6ed"
+    },
+    {
+      "path": "dapps/Checkpoint/contracts/receiver.charlie",
+      "upstream_git_blob": "94abbcb5666cb8f29fc0b9356844a5397f01637e",
+      "upstream_sha256": "30d2c2241ac5b15a107818b6abb1d56a58a9c839ab64afbb4f930c336275b498"
+    },
+    {
+      "path": "dapps/RiadNames/contracts/name-registry.charlie",
+      "upstream_git_blob": "6a3935b3402f17e352bbeebf836f9d81b2317b1e",
+      "upstream_sha256": "2a162bdddb7d2a9a196e57803db472fea181924b810d53fb7ae89dd647aac990"
+    },
+    {
+      "path": "examples/household/contracts/approval.charlie",
+      "upstream_git_blob": "46edf3bae2befe96e935c2eb4ec28e09945401b0",
+      "upstream_sha256": "541244f24771beff18d1154f9a0da118f08f4b9aa61ee93b05e76d11c8ff7720"
+    },
+    {
+      "path": "examples/household/contracts/escrow.charlie",
+      "upstream_git_blob": "6c3a6c8c4fa09d95539c9194b69b4bf19662ea07",
+      "upstream_sha256": "2d7cc44a49531399cbf82fa96b799b80368558532f75c596b3e36d9c2862e4ea"
+    },
+    {
+      "path": "examples/household/contracts/identity-registry.charlie",
+      "upstream_git_blob": "305fcb56f29eae6821531ec3cb5b64cc4a463ee5",
+      "upstream_sha256": "129edc008cd9814f647ef359e000ef0a01eb0930f39e57321a569171691972e2"
+    },
+    {
+      "path": "examples/household/contracts/package-registry.charlie",
+      "upstream_git_blob": "07f7dc56dba4a17339717cc2dae0c361021cf8ec",
+      "upstream_sha256": "183bd2670e8f6d62e838f995f280e094f51866f9d9a4977bb6b5ac1f15cb7e98"
+    },
+    {
+      "path": "examples/household/contracts/recurring-payment.charlie",
+      "upstream_git_blob": "327e6c1a52b3f6de3debce84e93137a25a633a7a",
+      "upstream_sha256": "ce1ef186cf7c2d75da03f19ad40ab225b63da1284f6168d504b99862e0216508"
+    },
+    {
+      "path": "examples/household/contracts/state-condition-automation.charlie",
+      "upstream_git_blob": "171e4d86d0bc1397cd49c1dd5ee01f3a7132cafe",
+      "upstream_sha256": "719ba9d99788b822197e7a84cfc694b78ac8ff3e1761ec9b2dfa588956b5903c"
+    },
+    {
+      "path": "examples/household/contracts/treasury.charlie",
+      "upstream_git_blob": "cbc45fd017ffca26d56b1ad89051ec530cf7c396",
+      "upstream_sha256": "92c12809b9813550167100b88d7eb001bbd191dc54a39365d458fad74a76cb2e"
+    },
+    {
+      "path": "packaging/debian/node.toml.example",
+      "upstream_git_blob": "41a930eb8e703a1775e9f286bcffbc73c17a0437",
+      "upstream_sha256": "c60294b80cab9c1d9d6cb98c3b702561475d0d6907d1171fa668b0e2c4ab8dc8"
+    },
+    {
+      "path": "packaging/debian/postinst",
+      "upstream_git_blob": "bbf5966ccccb8b005b7e9769f61901b84cddea28",
+      "upstream_sha256": "8b529abb2676c539a5fbc2aa6b14239430d6eccb3929fccdfae36882f5dc5a34"
+    },
+    {
+      "path": "packaging/debian/postrm",
+      "upstream_git_blob": "d3d06636ad0247694c9137fa9ceb9c9f97c4c5bc",
+      "upstream_sha256": "d70eaf3b66d3e7df7d142e10ec2d6a6b68414f859e170b19bf847ab4fc0f7813"
+    },
+    {
+      "path": "packaging/debian/prerm",
+      "upstream_git_blob": "2fc307cf1f56570a08960becc2476999cc73003d",
+      "upstream_sha256": "444d88def3b9cc9585bb78d0aa4fa5696039258e668a058c3b4e052eadde2cee"
+    },
+    {
+      "path": "packaging/debian/riadchaind.service",
+      "upstream_git_blob": "c04398028c5b5ee8b6dee599325d6d8c546ab56d",
+      "upstream_sha256": "d6b5fa2cb2db151232f0a14c66ef6a2d90bf8950155ac5eba46c70ccff8fe09a"
+    },
+    {
+      "path": "packaging/node.toml",
+      "upstream_git_blob": "a50d49f27748a4aa38fe8a8c4746614062ef5091",
+      "upstream_sha256": "bcfe9be5851c48ae8b638ac5ca3c27bc8acfdd1a39486a1ae19e3a39a394807e"
+    },
+    {
+      "path": "packaging/volume-init.sh",
+      "upstream_git_blob": "765312d53ad29b1d5543d7152f03f813f1f46424",
+      "upstream_sha256": "e11ad7341ac7f6ca47bf0f6f608f6e727a48c96fe61a41fe860d7579b3df66d3"
+    },
+    {
+      "path": "proto/riadchain.proto",
+      "upstream_git_blob": "b9bc48136b326ebdb552ee7eb4955bcc139343fb",
+      "upstream_sha256": "7eeafd873382ed53c4c0ba4039b295c5651985a7f746c673b172cae8f941b936"
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "upstream_git_blob": "9d5062f4b18e72f6f9f2c9126d4f04503ef46d53",
+      "upstream_sha256": "82d7ab14ac6fef62e5e1518b63cf46f50deccb091397aff0499d56f8059f54ca"
+    },
+    {
+      "path": "rust/riadchain-core/Cargo.toml",
+      "upstream_git_blob": "d5b883c909d22b5ba5c817471ca383ad70a34106",
+      "upstream_sha256": "db69036e2764aa40f3c79264832842b8b98b09a8087c6d662bb3adb91deb5663"
+    },
+    {
+      "path": "rust/riadchain-core/LICENSE",
+      "upstream_git_blob": "fb9d42ff0c6319c55be04c5c847a98d7853b4c43",
+      "upstream_sha256": "ff06e5c0e59f9b0465239615030a6e4f27b0664d799bba57ed46436fdac23ec7"
+    },
+    {
+      "path": "rust/riadchain-core/src/address.rs",
+      "upstream_git_blob": "82a453b189103a83bcabebaded1eeaf989ec7d18",
+      "upstream_sha256": "13bb3d7f41ecc79ce75dd67d9839cecb40777182fe68cbcee882b384170e131e"
+    },
+    {
+      "path": "rust/riadchain-core/src/bin/riadchain-canonical.rs",
+      "upstream_git_blob": "620256e5d69322c01edaa43611e87b4cf4121b7a",
+      "upstream_sha256": "8694ba3421329a7249ef8a4ee6de81cf4c4a7476304651a9ccee51e052ecf2a5"
+    },
+    {
+      "path": "rust/riadchain-core/src/bridge.rs",
+      "upstream_git_blob": "a3e6e16f95dd0c846826bcf4904fa41fca5e681d",
+      "upstream_sha256": "b1355f8069274dce913f1216bb96fc0a13c606c062f4fabc86154874a2b0c4c1"
+    },
+    {
+      "path": "rust/riadchain-core/src/canonical.rs",
+      "upstream_git_blob": "f2ff7733d9e4b6d1a19c1503cc5812c4a772c0b4",
+      "upstream_sha256": "84a0acaf095894770d1c4e56d1cc5256da35767e56abe4ef36ddfa36b60f0da2"
+    },
+    {
+      "path": "rust/riadchain-core/src/charlie.rs",
+      "upstream_git_blob": "fa4b1178ee6ef100731af3713b0f1aac59d68b2c",
+      "upstream_sha256": "6be4a96391dd22dd2961414fadc429926958311b8f4c1b95dd579577abadda98"
+    },
+    {
+      "path": "rust/riadchain-core/src/contract_value.rs",
+      "upstream_git_blob": "7647bbdfd134eae1b09232a475e1e1bbe0eb782b",
+      "upstream_sha256": "ce1051093fc6b4b4a7d85fcc1712cfbe0681b64846a1888b84e9a16409f5014d"
+    },
+    {
+      "path": "rust/riadchain-core/src/crypto.rs",
+      "upstream_git_blob": "7b138811b50584348cf3449dc9c00fe01e33a40b",
+      "upstream_sha256": "c1e1daa1a2aa332a4db4aabe04925cf562fe53f939be3bd109823a1fa61cf169"
+    },
+    {
+      "path": "rust/riadchain-core/src/fee_policy.rs",
+      "upstream_git_blob": "37e9945ebbf1f94863eef48f2277d0107e482902",
+      "upstream_sha256": "4b103195debfde2b72699d505b69430b1326fe8b5b909cde60723e5841ed72f7"
+    },
+    {
+      "path": "rust/riadchain-core/src/lib.rs",
+      "upstream_git_blob": "31a1a1defafbd7aca38f2cbff41710c60524125e",
+      "upstream_sha256": "a7c5c6e9ba5edd53aec45e3fb527480c086d9477163d0e302045cfc981a04695"
+    },
+    {
+      "path": "rust/riadchain-core/src/storage_scan.rs",
+      "upstream_git_blob": "a4afc07d56778d1d9c12c463c815c1ed8d813dcc",
+      "upstream_sha256": "16135a4eeeb54e130b2e4d0c8b4adf5083500eaa8b98a115b9a13bde6b8403ec"
+    },
+    {
+      "path": "rust/riadchain-core/src/typed_data.rs",
+      "upstream_git_blob": "57a209ee8c7705637fee1931fd588fe953a1368a",
+      "upstream_sha256": "2e10bd008f347bbe90bb9212cf6242229f15ec2f0b7235db77584642961f6b23"
+    },
+    {
+      "path": "rust/riadchain-node/Cargo.toml",
+      "upstream_git_blob": "26ce19f37052b8bba0782a03ce658be24aa1e1e7",
+      "upstream_sha256": "8c52c31a09a10aa3ffe611c1dd7ac2b625f61d740d1b426455d79be950a50014"
+    },
+    {
+      "path": "rust/riadchain-node/LICENSE",
+      "upstream_git_blob": "fb9d42ff0c6319c55be04c5c847a98d7853b4c43",
+      "upstream_sha256": "ff06e5c0e59f9b0465239615030a6e4f27b0664d799bba57ed46436fdac23ec7"
+    },
+    {
+      "path": "rust/riadchain-node/build.rs",
+      "upstream_git_blob": "9282888002d0d209400e1dee0e079e2d8f676ab4",
+      "upstream_sha256": "6e8b7bce003e48909af48a454c6218ace3d066971987c9a5238208490474ca54"
+    },
+    {
+      "path": "rust/riadchain-node/devnet/devnet.sh",
+      "upstream_git_blob": "d6e0d1d65baa4fadb311eab84abcfe0dafb0c70c",
+      "upstream_sha256": "829e1fdf0361d3632eba440f51d0f9a6e961056dcbe6b95e733cef69dba80054"
+    },
+    {
+      "path": "rust/riadchain-node/devnet/podman-compose.yml",
+      "upstream_git_blob": "6e74d77d4d1d6ff020f8d0436aacc6b97d102b6a",
+      "upstream_sha256": "8355421e83d59fc54dbc19d670329112be09ac604e3ea48a56f184728cb5daf5"
+    },
+    {
+      "path": "rust/riadchain-node/src/audit.rs",
+      "upstream_git_blob": "bf11954bce43117dfd1cb745ad07e0aa239e7023",
+      "upstream_sha256": "949aed6d0185ed4e4dd37f015936c3de40b86f9fa3ca25e4cad3556705ab3f3c"
+    },
+    {
+      "path": "rust/riadchain-node/src/bin/riadchain-cli.rs",
+      "upstream_git_blob": "ea041535591d82bd5cbd52cc7811ce2a98d05354",
+      "upstream_sha256": "c5eef9015bf68cd63f0eb659f1f4798345cad4b1ae4bf1eb878bef87f356873f"
+    },
+    {
+      "path": "rust/riadchain-node/src/bin/riadchain-network-lab.rs",
+      "upstream_git_blob": "8038566cc45f7b57daf9470ba71e58b9a775813c",
+      "upstream_sha256": "17f35940122511ecfbfd39cff8b4f26b8aee0644f21878961c545b698b43e766"
+    },
+    {
+      "path": "rust/riadchain-node/src/block.rs",
+      "upstream_git_blob": "fc9b821c137d02443ba87ac06ebecce5196ce708",
+      "upstream_sha256": "ba1597aa7c1564531a138bf571089180adcd4ae6591da72132c7016755d2888e"
+    },
+    {
+      "path": "rust/riadchain-node/src/canonical.rs",
+      "upstream_git_blob": "e38182cba41d9684624e3f0e3c832e42f790ad03",
+      "upstream_sha256": "0ece1022b6444881b7bd0695ba957faddbd0369af28bf4ac2b159cdabb83a355"
+    },
+    {
+      "path": "rust/riadchain-node/src/confirmed_transactions.rs",
+      "upstream_git_blob": "756bee07569b3fadf1bdf5020b082efe437ee465",
+      "upstream_sha256": "35a052db70360de4c0b9a5ea59df4e17a23ef4147ef92428d625a815e160757c"
+    },
+    {
+      "path": "rust/riadchain-node/src/consensus.rs",
+      "upstream_git_blob": "e47c3e1bc76c84fc25fc070f747d7095023addaa",
+      "upstream_sha256": "3022087195b7c762f9fd7eca54538ca5586abd2138a44381f656119e17e24686"
+    },
+    {
+      "path": "rust/riadchain-node/src/crypto.rs",
+      "upstream_git_blob": "d0ea710473b22986d663d1630bb9f6a8e8c4c172",
+      "upstream_sha256": "ec1de21d7e6645793520ddc120e308cb39a4278b8d768290873e5f5419c2fd1c"
+    },
+    {
+      "path": "rust/riadchain-node/src/error.rs",
+      "upstream_git_blob": "c5f3abb9d93c55c221f8bff98c5c7b3b1ecb1c90",
+      "upstream_sha256": "62a6dd08e5e4df863729dff4eaa9ebe1508e1314f053065c5ac9ae113cde6bf3"
+    },
+    {
+      "path": "rust/riadchain-node/src/executor.rs",
+      "upstream_git_blob": "812c96b0f8c8043d2ee13fae3ecfbb637bf190ec",
+      "upstream_sha256": "f6c43c43eafec6882dde758ab3f511abc1c6728e89d74324c654d90a31ced453"
+    },
+    {
+      "path": "rust/riadchain-node/src/executor/native_settlement_tests.rs",
+      "upstream_git_blob": "33e4a81f5ff89601cb0733c650aed32751701478",
+      "upstream_sha256": "16bf2863e436e1ca309d876b3e784f0b0a653581a9ebffdf88316a4104f4c077"
+    },
+    {
+      "path": "rust/riadchain-node/src/executor/operational_failure_tests.rs",
+      "upstream_git_blob": "87b582ee7f11876cfe3713fbf6f2633a6b41cdbc",
+      "upstream_sha256": "88a15c8a96e6d6f39744f34962a5bbfce356779bba37f88fa7cd600513261cc9"
+    },
+    {
+      "path": "rust/riadchain-node/src/executor/schedule_selection_tests.rs",
+      "upstream_git_blob": "df6def67ccc12f5477b066511c796a5247398f56",
+      "upstream_sha256": "8eaf318f17ae62a4bd1b6aff232939c2c905cdcc18bb0f9c7f0019a860b4a79e"
+    },
+    {
+      "path": "rust/riadchain-node/src/executor/token_memory_tests.rs",
+      "upstream_git_blob": "d933627042f9a778455fd7ef4eae5f5d10aef1ea",
+      "upstream_sha256": "318162d8e0b134eebffe7f92d4c77c9befc8f8e4aacf757c36bdf08e4ff24da4"
+    },
+    {
+      "path": "rust/riadchain-node/src/json_size.rs",
+      "upstream_git_blob": "9ff22ab74b6d2169499e29719805e258fe278c34",
+      "upstream_sha256": "d374276263e39aa4292ce9c10a75baaa5a0bc68f1dc5b9b15d21864eae27c870"
+    },
+    {
+      "path": "rust/riadchain-node/src/lib.rs",
+      "upstream_git_blob": "87ddfbdc0116041083142a4cbce8fbf60eecafb1",
+      "upstream_sha256": "1900daac42e0abc5883f378396c655ec67d85205edb3cf93e52b5943dffabbf4"
+    },
+    {
+      "path": "rust/riadchain-node/src/main.rs",
+      "upstream_git_blob": "cca218f95a33ca3fa5fb25d67b461c4806555f32",
+      "upstream_sha256": "40d9098f7e3118697bf4714d590a9a7d561bfcd6d17e5c8461b415a23d5ae153"
+    },
+    {
+      "path": "rust/riadchain-node/src/memory.rs",
+      "upstream_git_blob": "ea0edf7ca8119477f33b1b357e73445e9ef0a50f",
+      "upstream_sha256": "0ef509626494d37170647ed2dde816df0ec7d367f7f314515c28811e93888c94"
+    },
+    {
+      "path": "rust/riadchain-node/src/mempool.rs",
+      "upstream_git_blob": "32663a4aaf9ba58c66df9329e079c7890de9c252",
+      "upstream_sha256": "2528e5c7dc4463ddf39929aa9c790b4668defedb1ae172e1defd5f473e31f038"
+    },
+    {
+      "path": "rust/riadchain-node/src/node.rs",
+      "upstream_git_blob": "0f127a39034b8f089dfa023c9a5a82d567299dab",
+      "upstream_sha256": "17d82955087a8dcf6a9427d62642d9d4b9dde46eb96460eac1ea6c7f873f8794"
+    },
+    {
+      "path": "rust/riadchain-node/src/node/protocol_rules_tests.rs",
+      "upstream_git_blob": "2be97e8d8ee5d848325da30a0405f5c516f81593",
+      "upstream_sha256": "4c52e8a099bcac19f3baf6bf45f8100398bab92b26e17c0b0cb7d387051238f0"
+    },
+    {
+      "path": "rust/riadchain-node/src/pb.rs",
+      "upstream_git_blob": "c59dc5d3216f6fe6b90524d6668014f91bbb445e",
+      "upstream_sha256": "9a5fb01390d1b4adb583220991f1661eb6be606c0894c7d999565d8e890a2603"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/account_history.rs",
+      "upstream_git_blob": "d915f31429f68ab36964452c764d177dfdb59f40",
+      "upstream_sha256": "7d9452c82a296d836b4d01ed19d2195ca210c88ee21130e5e62b7eeacccdab6a"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/authority.rs",
+      "upstream_git_blob": "676feefe64a63ab16115e8cdf0f1c635b76ee955",
+      "upstream_sha256": "2942bb79203c6df3ab3ce8dedb589531ea987f4ce29e08b70528e584335f8d9f"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/backup.rs",
+      "upstream_git_blob": "4d87a1fd812e4b99c624110a524b3a8e5b1a0238",
+      "upstream_sha256": "442c9363bf1be6dbe6fee962a2fee3f2635f1db1b95ffa9482f03da3ca328fde"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/checkpoint.rs",
+      "upstream_git_blob": "7e2eca24e33d7b6878758f42e08970d6ab2a1d17",
+      "upstream_sha256": "63181295be14b30b29ca1c6858b0ccf7cd40cedda395b3d23d2fe62b5bad7eb9"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/daemon.rs",
+      "upstream_git_blob": "be3c11df543a0084d717babc8b8b242694c59fa5",
+      "upstream_sha256": "49599e12076c2b56e34a8b4d7d5408a1108099c1fefcb36189377bf2ced98fd3"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/demo.rs",
+      "upstream_git_blob": "563ee2bcb6ca2b646d90331595e20f4f6845ffbf",
+      "upstream_sha256": "c7571619d592bda04195ab2fe7ff8cbe10691331257237f37c6415a74eb0cfd4"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/execution.rs",
+      "upstream_git_blob": "c5869fd8b0210cd285fcdf1c740e95050bb32906",
+      "upstream_sha256": "f658eddac4c6ec132fff4c08686a62fd50508cf5bd29932c7ce8b3d50f7acf6a"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/file_peer.rs",
+      "upstream_git_blob": "a4b873fb72a9b1c901e59c119745be9027afe045",
+      "upstream_sha256": "0979bdf48a7f96654e655c7f9f508fd1275355eb1f332c6db3fb7106ad0ac483"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/files.rs",
+      "upstream_git_blob": "9d27ab9f99e3b943d2ada1190d6c6cbbe4133919",
+      "upstream_sha256": "07b8d327af15dc3a092f19d771720560088cdcb84366a505a3ceab5a548abfde"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/history.rs",
+      "upstream_git_blob": "e5fc4842761b4aac447d728d81abcfc7e39230c5",
+      "upstream_sha256": "bd37fbb0d112432b8007e991840bc3601b7b06785bf88f699348c9db24403c29"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/inbox.rs",
+      "upstream_git_blob": "8e19b33731bd7c725c1daff54b01dd4d9afc4402",
+      "upstream_sha256": "3629f26b6c6917b13de16b63c3e1b48124f97571f567a5a5fb84418edfb7fbf0"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/mod.rs",
+      "upstream_git_blob": "358b741fecb4a2b8229c065be90f0f891b7df235",
+      "upstream_sha256": "0d12f2ed20d58a7c150d1a4218682f82ce9c33fe8c453020e69b80631286cf56"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/network.rs",
+      "upstream_git_blob": "32e1712d503af5ed25dadec914f679889471e15a",
+      "upstream_sha256": "7f7fe92331c433c72787582bdf9a6c1445b3cb9263fd5bab6d7a0937ea93d49e"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/peer.rs",
+      "upstream_git_blob": "a9ffb935f3ae2460f468d7856c15eb778d422a3f",
+      "upstream_sha256": "3d40747cb45f83b953838ac94ae918bec8fe1e817882137da2c4912499784eb0"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/phone_setup.rs",
+      "upstream_git_blob": "0b04cf8ff35ea13cd3665787f3093f2feb444284",
+      "upstream_sha256": "74656031e5eb23f293d66e5502699e471c89208702651f6e17774eafc8be964d"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/recent_events.rs",
+      "upstream_git_blob": "301c971a9b028dc465a0b957e63630b498784584",
+      "upstream_sha256": "76ee0b1be61373e8c9697b268bf966f59bf026b3e3f5b279d6d0be3915517d76"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/recent_receipts.rs",
+      "upstream_git_blob": "c937918fe4ae4344ab8d3da0e0ef8576a7b9cdd8",
+      "upstream_sha256": "f5448b8396f4ca124f0ac61ea9b013c938a6b5e7ee5a453bfbb4cb2135a4ee53"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/rpc.rs",
+      "upstream_git_blob": "8187a332ed859ba27bdaf59bff243e18c5ca7f03",
+      "upstream_sha256": "19a8f738ad98331e1080c7b5c18d553ea8e14fb3bd7df9c0a2c13edf7754f230"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/service.rs",
+      "upstream_git_blob": "71c4d4c7860c7ae48b1c7a44fb528eeb36bb18b4",
+      "upstream_sha256": "abe436a7c592231e3f6feb132a060db9b795aa526c3696b59ab599e901bd6787"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/signatures.rs",
+      "upstream_git_blob": "baa41ba1e1ffb238b2f2d789b867feb14f97083b",
+      "upstream_sha256": "05040535bd6b7eae15f5d8342acace319db7430e692ce1150f6af62584933b24"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/state_rows.rs",
+      "upstream_git_blob": "0e00042fb8d31fec61f323c3ce5c8bbd281941dd",
+      "upstream_sha256": "68fd88373cd7b1516c436e5b801e026121e0bf46963ffdcb4e04877c80c2a812"
+    },
+    {
+      "path": "rust/riadchain-node/src/private_chain/state_tree.rs",
+      "upstream_git_blob": "71e5e314a9839dd4e0674c6f89b7de0035ddb56a",
+      "upstream_sha256": "3071cdad1ee66fc4bc6ac919a5c47ab6e9c2b6369eb39b23d5627f3cc4a51657"
+    },
+    {
+      "path": "rust/riadchain-node/src/protocol.rs",
+      "upstream_git_blob": "50fbe90275b954e4e2ed07f81967c7a4fdf5f1b2",
+      "upstream_sha256": "710356c9a2d3ed865f9a6f2a75e19b253f9131eea17bb8592a1e8c6322cf8b5c"
+    },
+    {
+      "path": "rust/riadchain-node/src/protocol_version.rs",
+      "upstream_git_blob": "f97ad8eb949192f1f0c651d3606c1aa950e73d36",
+      "upstream_sha256": "0cb2069af4514ada89e164a6eb35b0a2a087bc26e47ad84441f430d6ab421cfd"
+    },
+    {
+      "path": "rust/riadchain-node/src/query_index.rs",
+      "upstream_git_blob": "028ac3fe41ecfe24d71d79835a239e0b42272194",
+      "upstream_sha256": "4413a650b169ab9e728406a3cc8e1dd34e16d1972a2ed38a66d68a61334734eb"
+    },
+    {
+      "path": "rust/riadchain-node/src/read_snapshot.rs",
+      "upstream_git_blob": "c228b8afaf5544b3cd090c717afa1edb9df46c57",
+      "upstream_sha256": "2f115a66111c157b742721b744e3f05648ca25bf093a4866702a7021b35297ef"
+    },
+    {
+      "path": "rust/riadchain-node/src/rpc.rs",
+      "upstream_git_blob": "7415732b1a8cfd3b2d8bb2ee71922df85db2e1e6",
+      "upstream_sha256": "0884bd4125cd0921cdfe09aee2689907ea1e2c229bc236e6a0518c0aed7449d6"
+    },
+    {
+      "path": "rust/riadchain-node/src/rpc_types.rs",
+      "upstream_git_blob": "7b279626805d8d5bbb968ff8621afd57de8f6acd",
+      "upstream_sha256": "3a921667b876b8510de7c6fdfa172cb8e23cd6039f61ec562478e17376a510b2"
+    },
+    {
+      "path": "rust/riadchain-node/src/state.rs",
+      "upstream_git_blob": "a8e4ee62d212a608b315cabda0818cc9178d6dba",
+      "upstream_sha256": "d2689e88ad99b3f083bbad112fd3982aa0235fa94ceae81d59a1ffd5c8e41572"
+    },
+    {
+      "path": "rust/riadchain-node/src/state/contract_registry.rs",
+      "upstream_git_blob": "763f73257a8072974908135d3772ab8749c16baa",
+      "upstream_sha256": "6a84d859a4f2a96bb705fca883e3593495a430b97a4c7d1b176111a5cb812dc0"
+    },
+    {
+      "path": "rust/riadchain-node/src/state/disk.rs",
+      "upstream_git_blob": "f686367aa4baff5effa5a3d9854b0ff53f4e353b",
+      "upstream_sha256": "ef67db48c18eb0ec3f1519ee5cfd01d716b3edcfe7769cd31afc56d9d5a36f53"
+    },
+    {
+      "path": "rust/riadchain-node/src/state/disk_tests.rs",
+      "upstream_git_blob": "04e71193393fe8c5d7f89304a215b2fb55afc648",
+      "upstream_sha256": "ca362bbc280ff0b9024404800e0b6cfd83107b004f1eb50ac43df4598e6f5301"
+    },
+    {
+      "path": "rust/riadchain-node/src/state/schedule_index_tests.rs",
+      "upstream_git_blob": "9df9887a5ed972c53690d581a84217f0a87c948f",
+      "upstream_sha256": "ad616539071ce82eeb7a53ed68d4f71e5f2234af0a5f5f833a4d98dac0edaaff"
+    },
+    {
+      "path": "rust/riadchain-node/src/state/utxo_effect_tests.rs",
+      "upstream_git_blob": "4107ef3a8c3540dfa14205467b6ec9008a12ac5b",
+      "upstream_sha256": "ee458becb564ce9396d498a773781789f2138c87517ae00fc84b3434ef3f5ab6"
+    },
+    {
+      "path": "rust/riadchain-node/src/state_table.rs",
+      "upstream_git_blob": "459716571c3cffc1e3410205a738f961d265a2a3",
+      "upstream_sha256": "1c78f048b5d7ecab3532f82fcda3b2795480a84f33837191980a3d4ff2e4cd41"
+    },
+    {
+      "path": "rust/riadchain-node/src/storage_guard.rs",
+      "upstream_git_blob": "af9fafca232aa50f86d2f7c5e7df42e401e529bd",
+      "upstream_sha256": "b4b945399f3a132fb77adaf8288cb8feccb3e3d2a674d6712bb61268c61c2e26"
+    },
+    {
+      "path": "rust/riadchain-node/src/storage_guard/mounted.rs",
+      "upstream_git_blob": "1372f4b246371f305ead590acb6d78a33bf8a553",
+      "upstream_sha256": "13d4432af8578b503482bc59581760338cf9e22bb4272846526a8da2f80ba68b"
+    },
+    {
+      "path": "rust/riadchain-node/src/storage_guard/mounted/tests.rs",
+      "upstream_git_blob": "25bb8bf1f0d5ae2ab484ad68f03fd58b9a327257",
+      "upstream_sha256": "5389e0933053589244b4d5f9e61b9689813ac0cc65c8bd8563a6e23fca69b827"
+    },
+    {
+      "path": "rust/riadchain-node/src/storage_io.rs",
+      "upstream_git_blob": "55746cd14e44aa6935ac3b2de757444704cb014c",
+      "upstream_sha256": "08fdb0a2c43ba78a371b0d8d9e107d76fce0f7246f15da84288e7ea13901df8d"
+    },
+    {
+      "path": "rust/riadchain-node/src/transaction.rs",
+      "upstream_git_blob": "d7ec4f377571ed3ac870c4759c193a527ecf9506",
+      "upstream_sha256": "9391db60cf78678e0be389359b09e9751c5756f4565aa0f173c8b1a5b66993d8"
+    },
+    {
+      "path": "rust/riadchain-node/src/transition.rs",
+      "upstream_git_blob": "edae8b1e946f98a1d7fedcad6c09c365c764c8cf",
+      "upstream_sha256": "80064c5f30f9d51c3588775904478978beefabe53d091123aa7d4f9a1c7c2fc8"
+    },
+    {
+      "path": "rust/riadchain-node/src/types.rs",
+      "upstream_git_blob": "dd0133d2156e9d8707ebd753327e972e85cf60ca",
+      "upstream_sha256": "570435fc73cc0b220fadc68fd705c8dcee81922ea13e86e5bc39eddd346dab6a"
+    },
+    {
+      "path": "rust/riadchain-node/src/types/serde_validation_tests.rs",
+      "upstream_git_blob": "7d85d67b8d6b70b02aba512edafb9d0c5d2dfb49",
+      "upstream_sha256": "cfec710b65b4086d108680d9c8ccdcc6ceab081a3209e1606676f107e862d96a"
+    },
+    {
+      "path": "rust/riadchain-node/src/unixfs.rs",
+      "upstream_git_blob": "28d96bb83426a9ddba6ad2c1efd91ae8c7498f0d",
+      "upstream_sha256": "29df75b5380f2a51bd90143acd191dbff3d76700ff2e68d53189da14b68c5797"
+    },
+    {
+      "path": "rust/riadchain-node/src/vm.rs",
+      "upstream_git_blob": "2397f5754ef85f3267a53858158cc951ff51c61e",
+      "upstream_sha256": "6ef8f2dce36d08033fa358620d25c0ca7f11d5eaa85200faa5aeba8042413ade"
+    },
+    {
+      "path": "rust/riadchain-node/src/vm/program_cache.rs",
+      "upstream_git_blob": "b1b251c60b16064d538e569937a0ee31ce1cbec3",
+      "upstream_sha256": "6f8baa76b0e14f1aa472175cfd72b732e2f1677ac018de200d8066648639307b"
+    },
+    {
+      "path": "rust/riadchain-node/src/vm/storage_scan_tests.rs",
+      "upstream_git_blob": "de8b8d9ba228d9f405d73dbedaa8b151387a794c",
+      "upstream_sha256": "32e415f9038b8bd8ff4dc7eaead11c7cd55b0eb3da11e5481832d8e5e09c2c88"
+    },
+    {
+      "path": "rust/riadchain-node/src/wire.rs",
+      "upstream_git_blob": "518c192012b7a06f8a017aad5b9881a081b110a7",
+      "upstream_sha256": "e48373f7b7c6d37fd405d827360e1c9b1f69319f3b01b1e64aeb0fb649a76983"
+    },
+    {
+      "path": "rust/riadchain-node/src/wire_admission.rs",
+      "upstream_git_blob": "9690e5c53aa5ac2ff9045179b144b7432efe98f7",
+      "upstream_sha256": "1ab3d3a5e557a6ddf0f5025ecb5d2b7be705c5297b265ca7fb02f43a1151eee2"
+    },
+    {
+      "path": "rust/riadchain-node/src/wire_conversions.rs",
+      "upstream_git_blob": "5560816548134121ca937a3c0463cc6a38494465",
+      "upstream_sha256": "136847976d1b096118bd4009370fcfb1c17f8014ca4770296da4e10f0b2d57e5"
+    },
+    {
+      "path": "rust/riadchain-node/src/wire_conversions/payload_tests.rs",
+      "upstream_git_blob": "db8559bbd2e42c07bba84edfb3128ff241af5587",
+      "upstream_sha256": "b97c9610001f0f37eab9a908a8fe40a214ab366f8c18810004e7ed26353b3ca6"
+    },
+    {
+      "path": "rust/riadchain-node/tests/checkpoint_foundation.rs",
+      "upstream_git_blob": "9fb953e57c6fc624916b1f804d7ae41aa49b1173",
+      "upstream_sha256": "f1aa953074c578208858cf973f8e3c198029de942f54efd5a7393a0069a8946c"
+    },
+    {
+      "path": "rust/riadchain-node/tests/cli.rs",
+      "upstream_git_blob": "86a6360b1a287b712ccfd04ab4c871eec2099385",
+      "upstream_sha256": "2b1be37c9af359d1f77dc678965903dd7f5aff2003e7f0a55dc2bbb667b902ef"
+    },
+    {
+      "path": "rust/riadchain-node/tests/engine.rs",
+      "upstream_git_blob": "93cf9e921244dddece9c1f0d7569792d69ad83c2",
+      "upstream_sha256": "f36c54b6abdf804033d9d79b95e8d5476a96ddf996cc2d220b8ffa468dce6f9f"
+    },
+    {
+      "path": "rust/riadchain-node/tests/fixed_cadence.rs",
+      "upstream_git_blob": "c26bdcbdf9925a72f6594680e6d02cb02d65a827",
+      "upstream_sha256": "651a289bc8da709ffd1ba5da441876a48971103d3e6dc9833a6c295dafb9072e"
+    },
+    {
+      "path": "rust/riadchain-node/tests/fixtures/resource-growth.charlie",
+      "upstream_git_blob": "4a595c6635abb4403ca434ab8838f5297575485d",
+      "upstream_sha256": "bfbf5ea8fc74dddba0180d451283ca6943ec9af16b17f29978d9b780054851c1"
+    },
+    {
+      "path": "rust/riadchain-node/tests/fixtures/resource-growth.hl",
+      "upstream_git_blob": "fcda8d79775c9d79df5814e9686f2e0af30b461d",
+      "upstream_sha256": "0ec872e22efe318560fa473d111d0f45253459fe6235167947c7e4ba9b72302b"
+    },
+    {
+      "path": "rust/riadchain-node/tests/fixtures/resource-probe.charlie",
+      "upstream_git_blob": "83ca9426ae3024296e88a4dc19783042d7647f27",
+      "upstream_sha256": "57abc81cf427184547d63aeda90a64d60746f0c1e35b2c7cd27f7fb706997f80"
+    },
+    {
+      "path": "rust/riadchain-node/tests/fixtures/resource-probe.hl",
+      "upstream_git_blob": "33be74f14287c24c4616f09926adce4f62bbdd00",
+      "upstream_sha256": "9abb3f8fe30dbab15d4ec59ff128dfa020d79c6bbc1de49790282c9a3d4cbb78"
+    },
+    {
+      "path": "rust/riadchain-node/tests/funded_succession.rs",
+      "upstream_git_blob": "7018ffa9f5cf3557745d3808bdee95c793e7e622",
+      "upstream_sha256": "92ea486176f5171d1a6a6e60bfa80368cd01677b50997624af7e1d733192a070"
+    },
+    {
+      "path": "rust/riadchain-node/tests/household_approval.rs",
+      "upstream_git_blob": "2474cb1171f55e3e8244c0133d1d206f8a3be050",
+      "upstream_sha256": "a430508bb0f31879c2cea56d9d1b1b08e3c2424a82ced474973f9cf0d7bd966a"
+    },
+    {
+      "path": "rust/riadchain-node/tests/household_escrow.rs",
+      "upstream_git_blob": "cb785736bccf708adbead90ad3b47f6f81c98b71",
+      "upstream_sha256": "ef671aa4c33db73e781e6e0adc3a4afcc020c70cf3395014a4b057f6b401e1c7"
+    },
+    {
+      "path": "rust/riadchain-node/tests/household_identity.rs",
+      "upstream_git_blob": "3afb5b762134390bb16cf8733e724a17cc4ed59d",
+      "upstream_sha256": "6e7025e9c21353da8429b3562fc6517f0a7db2a5b7d3237874ac9122520f736a"
+    },
+    {
+      "path": "rust/riadchain-node/tests/household_names.rs",
+      "upstream_git_blob": "8cf0db318daa47061481acf41ffd6bcc3f4f0a7d",
+      "upstream_sha256": "17812c4519a45169f18c4fb2ffc94364e2307daf74dda14eff34895c10b836a1"
+    },
+    {
+      "path": "rust/riadchain-node/tests/household_recurring_payment.rs",
+      "upstream_git_blob": "d2d110796fb0690711fd3e5ab558ed1e327c7505",
+      "upstream_sha256": "c1788ebec362b3de8afbfe3556b4ce3f7b4ac1ce030d58dd1b1bbeb7f031a4af"
+    },
+    {
+      "path": "rust/riadchain-node/tests/household_treasury.rs",
+      "upstream_git_blob": "6236dcab37addfc77bfbeb2b3dd91388d4697db7",
+      "upstream_sha256": "f8a03997cb2e095df51d44d3d60da20386dbc2a650ae7f7b72e64ad531e42d72"
+    },
+    {
+      "path": "rust/riadchain-node/tests/live_devnet.rs",
+      "upstream_git_blob": "25944ceb66c9938c6e6c6d2356e142bbd9723a46",
+      "upstream_sha256": "46c1d4df31b9ccb45933acc351eeb3b377b17b0f09a5bc4dfb73d2d5d2b7a7fb"
+    },
+    {
+      "path": "rust/riadchain-node/tests/native_contract_gas.rs",
+      "upstream_git_blob": "04ba1579e8e6c89aa25c340a65618d14a521466e",
+      "upstream_sha256": "b02e0ca4ebac4648f166ca81d6757d1cc70412c6b36d41ffb41aed6a707650db"
+    },
+    {
+      "path": "rust/riadchain-node/tests/node_capability_security.rs",
+      "upstream_git_blob": "728e287cc2bc769aa672333d1c700b2f8795f3d4",
+      "upstream_sha256": "f837b01fb8d3b5b4b5fcb73ab7f8460b4297ae903117403b49e33fefa393ba95"
+    },
+    {
+      "path": "rust/riadchain-node/tests/private_network.rs",
+      "upstream_git_blob": "4d7d052135bd61d3dc280888443232b44ce1e8ee",
+      "upstream_sha256": "02e901d73b9b2fca4d84603645d4c2d65aba6854aa54d1d7dddd18c9703e86f8"
+    },
+    {
+      "path": "rust/riadchain-node/tests/production_signing.rs",
+      "upstream_git_blob": "10d8f5d04bb2f288b5d51b93266879baa850076d",
+      "upstream_sha256": "27cd5f7ce491f9825d1ca8d0d5ba349aac783e318e0f880dcc8d484364b4b277"
+    },
+    {
+      "path": "rust/riadchain-node/tests/protocol_versions.rs",
+      "upstream_git_blob": "25fe692034164a4fc90441b7a69b21ba0f4d4362",
+      "upstream_sha256": "8c529e352168747feaff7088b2412ff7738b5a76b378dad30ea23aa9d7c411ac"
+    },
+    {
+      "path": "rust/riadchain-node/tests/state_condition_automation.rs",
+      "upstream_git_blob": "cf461084752fac694f672f6406a1be69734200e0",
+      "upstream_sha256": "f271031e93ce3908f64453149c736125fb381ae7f727e627a6d4d603ac8e4c64"
+    },
+    {
+      "path": "rust/riadchain-node/tests/storage_guard_startup.rs",
+      "upstream_git_blob": "efc089d6483aa1edfcbe173c5df84131d64e115b",
+      "upstream_sha256": "0bb1295b7885ca0326f5f37e9bfd5fde04efedb2e44e678c3f8960667a540f4b"
+    },
+    {
+      "path": "scripts/build-node-deb.sh",
+      "upstream_git_blob": "82c2078a4c5559ef714475b3836cb88792b2226a",
+      "upstream_sha256": "d5cc533fdfbf103035260a2c3a92fd98e2e966f23d9bb3dfea8ad6a69c9b8e16"
+    },
+    {
+      "path": "tests/fixtures/canonical-v1.json",
+      "upstream_git_blob": "49a795e2e24c2ff44cb5fe1a3dec9bb6353c368c",
+      "upstream_sha256": "6cd9090381343287e6063d516f8cac05d4a2b51ade01567ee7b2c997363869b2"
+    }
+  ]
+}

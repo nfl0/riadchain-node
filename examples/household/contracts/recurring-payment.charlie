@@ -1,0 +1,386 @@
+: accountSlot
+  { owner }
+  "recurring-account:" owner string-concat exit
+  ;
+
+: balanceSlot
+  { owner }
+  "recurring-balance:" owner string-concat exit
+  ;
+
+: paymentCountSlot
+  { owner }
+  "recurring-payment-count:" owner string-concat exit
+  ;
+
+: configSlot
+  { owner name }
+  "recurring-config:" owner string-concat ":" string-concat name string-concat exit
+  ;
+
+: stateSlot
+  { owner name }
+  "recurring-state:" owner string-concat ":" string-concat name string-concat exit
+  ;
+
+: paymentIndexSlot
+  { owner index }
+  "recurring-payment-index:" owner string-concat ":" string-concat index string-concat exit
+  ;
+
+: currentAccountCount
+  "accountCount" storage@ null? if
+    0 exit
+  then
+  "accountCount" storage@ exit
+  ;
+
+: currentBalance
+  { owner }
+  owner balanceSlot storage@
+  { value }
+  value null? if
+    0 exit
+  then
+  value exit
+  ;
+
+: currentPaymentCount
+  { owner }
+  owner paymentCountSlot storage@
+  { value }
+  value null? if
+    0 exit
+  then
+  value exit
+  ;
+
+: requireAccount
+  { owner }
+  owner account-address? "Recurring payment owner must be an account" require
+  owner accountSlot storage@ null? not "Recurring payment account not found" require
+  true exit
+  ;
+
+: validName
+  { name }
+  name canonical-name? if name value-length 48 <= not not else false then if name "." string-contains? not not not else false then exit
+  ;
+
+: stateRecord
+  { existing statusValue attemptsValue paymentsValue nextExecutionHeightValue lastAttemptHeightValue lastPaymentHeightValue }
+  value-record dup statusValue swap "status" value! dup existing "scheduleIds" value@ swap "scheduleIds" value! dup attemptsValue swap "attempts" value! dup paymentsValue swap "payments" value! dup nextExecutionHeightValue swap "nextExecutionHeight" value! dup block-index@ swap "updatedAtHeight" value! dup lastAttemptHeightValue swap "lastAttemptHeight" value! dup lastPaymentHeightValue swap "lastPaymentHeight" value! exit
+  ;
+
+: deposit
+  msg-value@ 0 > "Recurring payment deposit must be positive" require
+  msg-sender@ account-address? "Recurring payment depositor must be an account" require
+  msg-sender@ accountSlot storage@
+  { marker }
+  marker null? if
+    currentAccountCount
+    { count }
+    count 64 < "Recurring payment account limit reached" require
+    count 1 + "accountCount" store-storage
+    value-record dup msg-sender@ swap "owner" value! dup block-index@ swap "createdAtHeight" value! msg-sender@ accountSlot store-storage
+    0 msg-sender@ paymentCountSlot store-storage
+  then
+  msg-sender@ currentBalance msg-value@ +
+  { balanceValue }
+  balanceValue msg-sender@ balanceSlot store-storage
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup msg-value@ swap "amount" value!
+  dup balanceValue swap "balance" value!
+  "RecurringDeposit" emit-event
+  value-record dup msg-sender@ swap "owner" value! dup balanceValue swap "balance" value! dup msg-sender@ currentPaymentCount swap "paymentCount" value! exit
+  ;
+
+: withdraw
+  { recipient amount }
+  msg-value@ 0 = "Recurring withdrawal does not accept attached value" require
+  recipient canonical-address? "Invalid recurring withdrawal recipient" require
+  amount 0 > "Recurring withdrawal must be positive" require
+  msg-sender@ requireAccount
+  { accountExists }
+  accountExists "Recurring payment account not found" require
+  msg-sender@ currentBalance
+  { balanceValue }
+  balanceValue amount >= "Insufficient recurring payment balance" require
+  balanceValue amount -
+  { remaining }
+  remaining msg-sender@ balanceSlot store-storage
+  amount recipient transfer!
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup recipient swap "recipient" value!
+  dup amount swap "amount" value!
+  dup remaining swap "balance" value!
+  "RecurringWithdrawal" emit-event
+  value-record dup msg-sender@ swap "owner" value! dup remaining swap "balance" value! dup msg-sender@ currentPaymentCount swap "paymentCount" value! exit
+  ;
+
+: create
+  { name recipient amount intervalBlocks firstDelayBlocks executionCount label }
+  msg-value@ 0 = "Recurring payment creation does not accept attached value" require
+  name validName "Invalid recurring payment name" require
+  recipient canonical-address? "Invalid recurring payment recipient" require
+  amount 0 > "Recurring payment amount must be positive" require
+  intervalBlocks 2 >= if intervalBlocks 1000000 <= not not else false then "Invalid recurring payment interval" require
+  firstDelayBlocks 2 >= if firstDelayBlocks 1000000 <= not not else false then "Invalid recurring first delay" require
+  executionCount 0 > if executionCount 16 <= not not else false then "Recurring execution count must be between 1 and 16" require
+  label value-length 0 > if label value-length 128 <= not not else false then "Invalid recurring payment label" require
+  msg-sender@ requireAccount
+  { accountExists }
+  accountExists "Recurring payment account not found" require
+  msg-sender@ currentPaymentCount
+  { paymentCount }
+  paymentCount 32 < "Recurring payment limit reached" require
+  msg-sender@ name configSlot storage@ null? "Recurring payment already exists" require
+  paymentCount 1 +
+  { index }
+  value-list
+  { scheduleIds }
+  0
+  { executionIndex }
+  begin
+    executionIndex executionCount < while
+    firstDelayBlocks executionIndex intervalBlocks * +
+    { delay }
+    value-record dup msg-sender@ swap "owner" value! dup name swap "name" value! dup executionIndex 1 + swap "sequence" value! "tick" contract-address@ delay 50000 schedule-call!
+    { scheduleId }
+    scheduleId scheduleIds value-push set> scheduleIds
+    executionIndex 1 + set> executionIndex
+  repeat
+  block-index@ firstDelayBlocks +
+  { nextExecutionHeight }
+  value-record dup msg-sender@ swap "owner" value! dup name swap "name" value! dup recipient swap "recipient" value! dup amount swap "amount" value! dup intervalBlocks swap "intervalBlocks" value! dup nextExecutionHeight swap "firstExecutionHeight" value! dup executionCount swap "executionCount" value! dup label swap "label" value! dup index swap "index" value! dup block-index@ swap "createdAtHeight" value!
+  { config }
+  value-record dup "active" swap "status" value! dup scheduleIds swap "scheduleIds" value! dup 0 swap "attempts" value! dup 0 swap "payments" value! dup nextExecutionHeight swap "nextExecutionHeight" value! dup block-index@ swap "updatedAtHeight" value! dup null swap "lastAttemptHeight" value! dup null swap "lastPaymentHeight" value!
+  { state }
+  config msg-sender@ name configSlot store-storage
+  state msg-sender@ name stateSlot store-storage
+  name msg-sender@ index paymentIndexSlot store-storage
+  index msg-sender@ paymentCountSlot store-storage
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup name swap "name" value!
+  dup recipient swap "recipient" value!
+  dup amount swap "amount" value!
+  dup intervalBlocks swap "intervalBlocks" value!
+  dup nextExecutionHeight swap "nextExecutionHeight" value!
+  dup executionCount swap "executionCount" value!
+  "RecurringPaymentCreated" emit-event
+  value-record dup config swap "config" value! dup state swap "state" value! exit
+  ;
+
+: tick
+  { owner name sequence }
+  msg-sender@ contract-address@ = "Recurring ticks are contract-only" require
+  msg-value@ 0 = "Recurring tick does not accept attached value" require
+  name validName "Invalid recurring payment name" require
+  owner requireAccount
+  { accountExists }
+  accountExists "Recurring payment account not found" require
+  owner name configSlot storage@
+  { config }
+  owner name stateSlot storage@
+  { existing }
+  config null? not if existing null? not not not else false then "Recurring payment not found" require
+  existing "status" value@ "active" = "Recurring payment is not active" require
+  sequence existing "attempts" value@ 1 + = "Recurring payment sequence mismatch" require
+  block-index@ existing "nextExecutionHeight" value@ >= "Recurring payment is not due" require
+  owner currentBalance
+  { balanceValue }
+  existing "attempts" value@ 1 +
+  { attempts }
+  existing "payments" value@
+  { payments }
+  existing "lastPaymentHeight" value@
+  { lastPaymentHeight }
+  balanceValue config "amount" value@ >= if
+    balanceValue config "amount" value@ - owner balanceSlot store-storage
+    config "amount" value@ config "recipient" value@ transfer!
+    payments 1 + set> payments
+    block-index@ set> lastPaymentHeight
+    value-record
+    dup owner swap "owner" value!
+    dup name swap "name" value!
+    dup config "recipient" value@ swap "recipient" value!
+    dup config "amount" value@ swap "amount" value!
+    dup sequence swap "execution" value!
+    "RecurringPaymentSent" emit-event
+  else
+    value-record
+    dup owner swap "owner" value!
+    dup name swap "name" value!
+    dup config "amount" value@ swap "required" value!
+    dup balanceValue swap "balance" value!
+    dup sequence swap "execution" value!
+    "RecurringPaymentSkipped" emit-event
+  then
+  attempts config "executionCount" value@ >= if
+    existing "completed" attempts payments null block-index@ lastPaymentHeight stateRecord
+    { completed }
+    completed owner name stateSlot store-storage
+    value-record
+    dup owner swap "owner" value!
+    dup name swap "name" value!
+    dup attempts swap "attempts" value!
+    dup payments swap "payments" value!
+    "RecurringPaymentCompleted" emit-event
+    value-record dup config swap "config" value! dup completed swap "state" value! exit
+  then
+  config "firstExecutionHeight" value@ attempts config "intervalBlocks" value@ * +
+  { nextExecutionHeight }
+  existing "active" attempts payments nextExecutionHeight block-index@ lastPaymentHeight stateRecord
+  { active }
+  active owner name stateSlot store-storage
+  value-record dup config swap "config" value! dup active swap "state" value! exit
+  ;
+
+: cancel
+  { name }
+  msg-value@ 0 = "Recurring cancellation does not accept attached value" require
+  name validName "Invalid recurring payment name" require
+  msg-sender@ requireAccount
+  { accountExists }
+  accountExists "Recurring payment account not found" require
+  msg-sender@ name configSlot storage@
+  { config }
+  msg-sender@ name stateSlot storage@
+  { existing }
+  config null? not if existing null? not not not else false then "Recurring payment not found" require
+  existing "status" value@ "active" = "Recurring payment is terminal" require
+  existing "attempts" value@
+  { pendingIndex }
+  begin
+    pendingIndex existing "scheduleIds" value@ value-length < while
+    existing "scheduleIds" value@ pendingIndex value-index@ cancel-schedule!
+    pendingIndex 1 + set> pendingIndex
+  repeat
+  existing "cancelled" existing "attempts" value@ existing "payments" value@ null existing "lastAttemptHeight" value@ existing "lastPaymentHeight" value@ stateRecord
+  { cancelled }
+  cancelled msg-sender@ name stateSlot store-storage
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup name swap "name" value!
+  "RecurringPaymentCancelled" emit-event
+  value-record dup config swap "config" value! dup cancelled swap "state" value! exit
+  ;
+
+: getAccount
+  { owner }
+  owner account-address? "Recurring payment owner must be an account" require
+  owner accountSlot storage@
+  { marker }
+  marker null? if
+    null exit
+  then
+  value-record dup owner swap "owner" value! dup owner currentBalance swap "balance" value! dup owner currentPaymentCount swap "paymentCount" value! dup marker "createdAtHeight" value@ swap "createdAtHeight" value! exit
+  ;
+
+: get
+  { owner name }
+  owner account-address? "Recurring payment owner must be an account" require
+  name validName "Invalid recurring payment name" require
+  owner name configSlot storage@
+  { config }
+  config null? if
+    null exit
+  then
+  value-record dup config swap "config" value! dup owner name stateSlot storage@ swap "state" value! exit
+  ;
+
+: list
+  { owner cursor limit }
+  owner requireAccount
+  { accountExists }
+  accountExists "Recurring payment account not found" require
+  owner currentPaymentCount
+  { paymentCount }
+  limit 0 > if limit 32 <= not not else false then "Invalid recurring payment page size" require
+  cursor paymentCount <= "Recurring cursor exceeds account" require
+  value-list
+  { payments }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor paymentCount < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    owner nextCursor paymentIndexSlot storage@
+    { name }
+    value-record dup owner name configSlot storage@ swap "config" value! dup owner name stateSlot storage@ swap "state" value! payments value-push set> payments
+    selected 1 + set> selected
+  repeat
+  value-record dup payments swap "payments" value! dup nextCursor swap "nextCursor" value! dup nextCursor paymentCount < swap "hasMore" value! dup paymentCount swap "total" value! exit
+  ;
+
+: main
+  "method" msg@ case/
+    "deposit" of
+      deposit endof
+    "withdraw" of
+      "recipient" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument recipient: expected address" contract-throw then
+      "amount" msg@
+      dup typeof "bigint" = not if "Invalid argument amount: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument amount: expected u64" contract-throw then
+      withdraw endof
+    "create" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "recipient" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument recipient: expected address" contract-throw then
+      "amount" msg@
+      dup typeof "bigint" = not if "Invalid argument amount: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument amount: expected u64" contract-throw then
+      "intervalBlocks" msg@
+      dup typeof "bigint" = not if "Invalid argument intervalBlocks: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument intervalBlocks: expected u64" contract-throw then
+      "firstDelayBlocks" msg@
+      dup typeof "bigint" = not if "Invalid argument firstDelayBlocks: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument firstDelayBlocks: expected u64" contract-throw then
+      "executionCount" msg@
+      dup typeof "bigint" = not if "Invalid argument executionCount: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument executionCount: expected u64" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      create endof
+    "tick" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "sequence" msg@
+      dup typeof "bigint" = not if "Invalid argument sequence: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument sequence: expected u64" contract-throw then
+      tick endof
+    "cancel" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      cancel endof
+    "getAccount" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      getAccount endof
+    "get" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      get endof
+    "list" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      list endof
+    default "Method not found" contract-throw
+  /case ;

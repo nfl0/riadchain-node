@@ -1,0 +1,342 @@
+: ownerSlot
+  { owner }
+  "automation-owner:" owner string-concat exit
+  ;
+
+: countSlot
+  { owner }
+  "automation-count:" owner string-concat exit
+  ;
+
+: indexSlot
+  { owner index }
+  "automation-index:" owner string-concat ":" string-concat index string-concat exit
+  ;
+
+: configSlot
+  { owner name }
+  "automation-config:" owner string-concat ":" string-concat name string-concat exit
+  ;
+
+: stateSlot
+  { owner name }
+  "automation-state:" owner string-concat ":" string-concat name string-concat exit
+  ;
+
+: currentOwnerCount
+  "ownerCount" storage@ null? if
+    0 exit
+  then
+  "ownerCount" storage@ exit
+  ;
+
+: currentCount
+  { owner }
+  owner countSlot storage@
+  { value }
+  value null? if
+    0 exit
+  then
+  value exit
+  ;
+
+: requireOwner
+  { owner }
+  owner account-address? "Automation owner must use an account address" require
+  owner ownerSlot storage@ null? not "Automation owner not found" require
+  true exit
+  ;
+
+: validName
+  { name }
+  name canonical-name? if name value-length 48 <= not not else false then if name "." string-contains? not not not else false then exit
+  ;
+
+: validExpected
+  { comparator expected }
+  comparator "gte" = if
+    expected typeof "bigint" = if expected 0 >= not not else false then exit
+  then
+  comparator "equals" not= if
+    false exit
+  then
+  expected null? if true else expected typeof "boolean" = not not then if true else expected typeof "bigint" = not not then if
+    true exit
+  then
+  expected typeof "string" = if expected value-length 128 <= not not else false then exit
+  ;
+
+: stateRecord
+  { existing statusValue checksValue nextCheckHeightValue actionScheduleIdValue lastObservedValue triggeredAtHeightValue }
+  value-record dup statusValue swap "status" value! dup checksValue swap "checks" value! dup nextCheckHeightValue swap "nextCheckHeight" value! dup existing "scheduleIds" value@ swap "scheduleIds" value! dup actionScheduleIdValue swap "actionScheduleId" value! dup lastObservedValue swap "lastObserved" value! dup block-index@ swap "updatedAtHeight" value! dup triggeredAtHeightValue swap "triggeredAtHeight" value! exit
+  ;
+
+: create
+  { name sourceContract sourceSlot comparator expected actionContract actionMethod actionData pollIntervalBlocks maxChecks label }
+  msg-value@ 0 = "Automation creation does not accept attached value" require
+  msg-sender@ account-address? "Automation owner must use an account address" require
+  name validName "Invalid automation name" require
+  sourceContract contract-address? "Automation source must be a contract" require
+  sourceSlot value-length 0 > if sourceSlot value-length 128 <= not not else false then "Invalid automation source slot" require
+  comparator expected validExpected "Invalid automation condition" require
+  actionContract contract-address? if actionContract contract-address@ not= not not else false then "Invalid automation action contract" require
+  actionMethod value-length 0 > if actionMethod value-length 64 <= not not else false then "Invalid automation action method" require
+  actionData value-record? if actionData value-keys value-length 32 <= not not else false then "Invalid automation action data" require
+  pollIntervalBlocks 2 >= if pollIntervalBlocks 1000000 <= not not else false then "Invalid automation poll interval" require
+  maxChecks 0 > if maxChecks 16 <= not not else false then "Invalid automation check count" require
+  label value-length 0 > if label value-length 128 <= not not else false then "Invalid automation label" require
+  msg-sender@ name configSlot storage@ null? "Automation already exists" require
+  msg-sender@ ownerSlot storage@
+  { marker }
+  marker null? if
+    currentOwnerCount
+    { ownerCount }
+    ownerCount 64 < "Automation owner limit reached" require
+    ownerCount 1 + "ownerCount" store-storage
+    value-record dup msg-sender@ swap "owner" value! dup block-index@ swap "createdAtHeight" value! msg-sender@ ownerSlot store-storage
+    0 msg-sender@ countSlot store-storage
+  then
+  msg-sender@ currentCount
+  { count }
+  count 16 < "Automation limit reached" require
+  count 1 +
+  { index }
+  block-index@ pollIntervalBlocks +
+  { nextCheckHeight }
+  value-list
+  { scheduleIds }
+  0
+  { checkIndex }
+  begin
+    checkIndex maxChecks < while
+    pollIntervalBlocks checkIndex 1 + *
+    { delay }
+    value-record dup msg-sender@ swap "owner" value! dup name swap "name" value! dup checkIndex 1 + swap "sequence" value! "check" contract-address@ delay 200000 schedule-call!
+    { scheduleId }
+    scheduleId scheduleIds value-push set> scheduleIds
+    checkIndex 1 + set> checkIndex
+  repeat
+  value-record dup msg-sender@ swap "owner" value! dup name swap "name" value! dup sourceContract swap "sourceContract" value! dup sourceSlot swap "sourceSlot" value! dup comparator swap "comparator" value! dup expected swap "expected" value! dup actionContract swap "actionContract" value! dup actionMethod swap "actionMethod" value! dup actionData swap "actionData" value! dup pollIntervalBlocks swap "pollIntervalBlocks" value! dup maxChecks swap "maxChecks" value! dup label swap "label" value! dup index swap "index" value! dup block-index@ swap "createdAtHeight" value!
+  { config }
+  value-record dup scheduleIds swap "scheduleIds" value!
+  { initialState }
+  initialState "active" 0 nextCheckHeight null null null stateRecord
+  { state }
+  config msg-sender@ name configSlot store-storage
+  state msg-sender@ name stateSlot store-storage
+  name msg-sender@ index indexSlot store-storage
+  index msg-sender@ countSlot store-storage
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup name swap "name" value!
+  dup sourceContract swap "sourceContract" value!
+  dup sourceSlot swap "sourceSlot" value!
+  dup comparator swap "comparator" value!
+  dup nextCheckHeight swap "nextCheckHeight" value!
+  "AutomationCreated" emit-event
+  value-record dup config swap "config" value! dup state swap "state" value! exit
+  ;
+
+: check
+  { owner name sequence }
+  msg-sender@ contract-address@ = "Automation checks are contract-only" require
+  msg-value@ 0 = "Automation check does not accept attached value" require
+  name validName "Invalid automation name" require
+  owner requireOwner
+  { ownerExists }
+  ownerExists "Automation owner not found" require
+  owner name configSlot storage@
+  { config }
+  owner name stateSlot storage@
+  { existing }
+  config null? not if existing null? not not not else false then "Automation not found" require
+  existing "status" value@ "active" = "Automation is terminal" require
+  sequence existing "checks" value@ 1 + = "Automation check sequence mismatch" require
+  block-index@ existing "nextCheckHeight" value@ >= "Automation check is not due" require
+  config "sourceContract" value@ config "sourceSlot" value@ load-storage
+  { observed }
+  observed config "expected" value@ =
+  { matched }
+  config "comparator" value@ "gte" = if
+    observed typeof "bigint" = if observed config "expected" value@ >= not not else false then set> matched
+  then
+  existing "checks" value@ 1 +
+  { checks }
+  matched if
+    config "actionData" value@ config "actionMethod" value@ config "actionContract" value@ 1 100000 schedule-call!
+    { actionScheduleId }
+    checks
+    { pendingIndex }
+    begin
+      pendingIndex existing "scheduleIds" value@ value-length < while
+      existing "scheduleIds" value@ pendingIndex value-index@ cancel-schedule!
+      pendingIndex 1 + set> pendingIndex
+    repeat
+    existing "triggered" checks null actionScheduleId observed block-index@ stateRecord
+    { triggered }
+    triggered owner name stateSlot store-storage
+    value-record
+    dup owner swap "owner" value!
+    dup name swap "name" value!
+    dup observed swap "observed" value!
+    dup config "actionContract" value@ swap "actionContract" value!
+    dup config "actionMethod" value@ swap "actionMethod" value!
+    dup actionScheduleId swap "actionScheduleId" value!
+    "AutomationTriggered" emit-event
+    value-record dup config swap "config" value! dup triggered swap "state" value! exit
+  then
+  checks config "maxChecks" value@ >= if
+    existing "exhausted" checks null null observed null stateRecord
+    { exhausted }
+    exhausted owner name stateSlot store-storage
+    value-record
+    dup owner swap "owner" value!
+    dup name swap "name" value!
+    dup checks swap "checks" value!
+    "AutomationExhausted" emit-event
+    value-record dup config swap "config" value! dup exhausted swap "state" value! exit
+  then
+  config "createdAtHeight" value@ checks 1 + config "pollIntervalBlocks" value@ * +
+  { nextCheckHeight }
+  existing "active" checks nextCheckHeight null observed null stateRecord
+  { active }
+  active owner name stateSlot store-storage
+  value-record
+  dup owner swap "owner" value!
+  dup name swap "name" value!
+  dup checks swap "checks" value!
+  dup observed swap "observed" value!
+  dup nextCheckHeight swap "nextCheckHeight" value!
+  "AutomationChecked" emit-event
+  value-record dup config swap "config" value! dup active swap "state" value! exit
+  ;
+
+: cancel
+  { name }
+  msg-value@ 0 = "Automation cancellation does not accept attached value" require
+  name validName "Invalid automation name" require
+  msg-sender@ requireOwner
+  { ownerExists }
+  ownerExists "Automation owner not found" require
+  msg-sender@ name configSlot storage@
+  { config }
+  msg-sender@ name stateSlot storage@
+  { existing }
+  config null? not if existing null? not not not else false then "Automation not found" require
+  existing "status" value@ "active" = "Automation is terminal" require
+  existing "checks" value@
+  { pendingIndex }
+  0
+  { removed }
+  begin
+    pendingIndex existing "scheduleIds" value@ value-length < while
+    existing "scheduleIds" value@ pendingIndex value-index@ cancel-schedule!
+    removed 1 + set> removed
+    pendingIndex 1 + set> pendingIndex
+  repeat
+  existing "cancelled" existing "checks" value@ null null existing "lastObserved" value@ null stateRecord
+  { cancelled }
+  cancelled msg-sender@ name stateSlot store-storage
+  value-record
+  dup msg-sender@ swap "owner" value!
+  dup name swap "name" value!
+  "AutomationCancelled" emit-event
+  value-record dup config swap "config" value! dup cancelled swap "state" value! dup removed swap "scheduleRemoved" value! exit
+  ;
+
+: get
+  { owner name }
+  owner account-address? "Automation owner must use an account address" require
+  name validName "Invalid automation name" require
+  owner name configSlot storage@
+  { config }
+  config null? if
+    null exit
+  then
+  value-record dup config swap "config" value! dup owner name stateSlot storage@ swap "state" value! exit
+  ;
+
+: list
+  { owner cursor limit }
+  owner requireOwner
+  { ownerExists }
+  ownerExists "Automation owner not found" require
+  owner currentCount
+  { count }
+  limit 0 > if limit 16 <= not not else false then "Invalid automation page size" require
+  cursor count <= "Automation cursor exceeds owner" require
+  value-list
+  { automations }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor count < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    owner nextCursor indexSlot storage@
+    { name }
+    value-record dup owner name configSlot storage@ swap "config" value! dup owner name stateSlot storage@ swap "state" value! automations value-push set> automations
+    selected 1 + set> selected
+  repeat
+  value-record dup automations swap "automations" value! dup nextCursor swap "nextCursor" value! dup nextCursor count < swap "hasMore" value! dup count swap "total" value! exit
+  ;
+
+: main
+  "method" msg@ case/
+    "create" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "sourceContract" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument sourceContract: expected address" contract-throw then
+      "sourceSlot" msg@
+      dup typeof "string" = not if "Invalid argument sourceSlot: expected string" contract-throw then
+      "comparator" msg@
+      dup typeof "string" = not if "Invalid argument comparator: expected string" contract-throw then
+      "expected" msg@
+      "actionContract" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument actionContract: expected address" contract-throw then
+      "actionMethod" msg@
+      dup typeof "string" = not if "Invalid argument actionMethod: expected string" contract-throw then
+      "actionData" msg@
+      dup value-record? not if "Invalid argument actionData: expected record" contract-throw then
+      "pollIntervalBlocks" msg@
+      dup typeof "bigint" = not if "Invalid argument pollIntervalBlocks: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument pollIntervalBlocks: expected u64" contract-throw then
+      "maxChecks" msg@
+      dup typeof "bigint" = not if "Invalid argument maxChecks: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument maxChecks: expected u64" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      create endof
+    "check" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "sequence" msg@
+      dup typeof "bigint" = not if "Invalid argument sequence: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument sequence: expected u64" contract-throw then
+      check endof
+    "cancel" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      cancel endof
+    "get" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      get endof
+    "list" of
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      list endof
+    default "Method not found" contract-throw
+  /case ;

@@ -1,0 +1,16 @@
+: put
+  { key text }
+  text key store-storage
+  true exit
+  ;
+
+: main
+  "method" msg@ case/
+    "put" of
+      "key" msg@
+      dup typeof "string" = not if "Invalid argument key: expected string" contract-throw then
+      "text" msg@
+      dup typeof "string" = not if "Invalid argument text: expected string" contract-throw then
+      put endof
+    default "Method not found" contract-throw
+  /case ;

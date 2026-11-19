@@ -1,0 +1,188 @@
+: digest
+  { value expectedLength }
+  value value-length expectedLength = "Invalid digest length" require
+  value bytes-sha256
+  { checked }
+  ;
+
+: pendingSlot
+  { sequence index }
+  "checkpoint/pending/" "riadchain/checkpoint-slot/v1" value-record dup sequence swap "sequence" value! dup index swap "index" value! typed-hash string-concat exit
+  ;
+
+: identity
+  value-record dup chain-id@ swap "chainId" value! dup genesis-hash@ swap "genesisHash" value! dup contract-address@ swap "contract" value! dup 1 swap "version" value! exit
+  ;
+
+: admin
+  msg-value@ 0 = if "initialized" storage@ true = not not else false then "Checkpoint is not initialized" require
+  value-record dup "adminTokenId" storage@ swap "tokenId" value! dup msg-sender@ swap "owner" value! "balance" "0x0000000000000000000000000000000000001000" contract-call! 1 = "Admin NFT required" require
+  ;
+
+: messageDigest
+  { sequence index message }
+  "riadchain/checkpoint-message/v1" value-record dup identity swap "identity" value! dup sequence swap "sequence" value! dup index swap "index" value! dup message swap "message" value! typed-hash exit
+  ;
+
+: validateMessage
+  { message }
+  message value-record? if message value-keys value-length 1 = not not else false then if message value-keys "value" value-includes? not not else false then "Invalid record message" require
+  message "value" value@ typeof "bigint" = if message "value" value@ 0 >= not not else false then if message "value" value@ 18446744073709551615 <= not not else false then "Invalid record value" require
+  ;
+
+: initialize
+  { publisher receiver initialRoot }
+  msg-value@ 0 = if msg-sender@ "0x1111111111111111111111111111111111111111" = not not else false then if "initialized" storage@ true not= not not else false then "Pinned initializer required" require
+  publisher canonical-address? if publisher account-address? not not else false then if receiver canonical-address? not not else false then if receiver contract-address? not not else false then "Invalid publisher or receiver" require
+  initialRoot 64 digest
+  value-record dup 1 swap "type" value! dup "Application Checkpoint Admin" swap "name" value! dup "CHECKADMIN" swap "symbol" value! dup 1 swap "maxSupply" value! dup "riadchain:checkpoint-admin:v1" swap "uri" value! "create" "0x0000000000000000000000000000000000001000" contract-call!
+  { tokenId }
+  value-record dup tokenId swap "tokenId" value! dup "0x2222222222222222222222222222222222222222" swap "to" value! dup 1 swap "amount" value! "mint" "0x0000000000000000000000000000000000001000" contract-call!
+  { minted }
+  tokenId "adminTokenId" store-storage
+  publisher "publisher" store-storage
+  1 "publisherEpoch" store-storage
+  receiver "receiver" store-storage
+  value-record dup 0 swap "sequence" value! dup initialRoot swap "root" value! dup null swap "commitment" value! "head" store-storage
+  true "initialized" store-storage
+  tokenId exit
+  ;
+
+: setPublisher
+  { expectedEpoch publisher }
+  admin
+  publisher canonical-address? if publisher account-address? not not else false then "Invalid publisher" require
+  "publisherEpoch" storage@ expectedEpoch = if expectedEpoch 18446744073709551615 < not not else false then "Publisher epoch conflict" require
+  publisher "publisher" store-storage
+  expectedEpoch 1 + "publisherEpoch" store-storage
+  value-record
+  dup publisher swap "publisher" value!
+  dup "publisherEpoch" storage@ swap "epoch" value!
+  "PublisherChanged" emit-event
+  "publisherEpoch" storage@ exit
+  ;
+
+: accept
+  { sequence publisherEpoch previousRoot nextRoot snapshotHeight snapshotHash payloadHex messages }
+  msg-value@ 0 = if "initialized" storage@ true = not not else false then if msg-sender@ "publisher" storage@ = not not else false then "Authorized publisher required" require
+  publisherEpoch "publisherEpoch" storage@ = "Publisher epoch conflict" require
+  "head" storage@
+  { head }
+  head "sequence" value@ 18446744073709551615 < if sequence head "sequence" value@ 1 + = not not else false then if previousRoot head "root" value@ = not not else false then "Checkpoint sequence or base conflict" require
+  nextRoot 64 digest
+  snapshotHash 64 digest
+  snapshotHeight block-index@ <= "Future snapshot" require
+  payloadHex value-length 0 > if payloadHex value-length 16384 <= not not else false then "Payload must contain at most 8192 bytes" require
+  payloadHex bytes-sha256
+  { payloadHash }
+  messages value-list? if messages value-length 8 <= not not else false then "Too many outbox messages" require
+  0
+  { i }
+  begin
+    i messages value-length < while
+    messages i value-index@ validateMessage
+    sequence i messages i value-index@ messageDigest sequence i pendingSlot store-storage
+    i 1 + set> i
+  repeat
+  "riadchain/checkpoint/v1" value-record dup identity swap "identity" value! dup publisherEpoch swap "publisherEpoch" value! dup sequence swap "sequence" value! dup previousRoot swap "previousRoot" value! dup nextRoot swap "nextRoot" value! dup snapshotHeight swap "snapshotHeight" value! dup snapshotHash swap "snapshotHash" value! dup "json-v1" swap "codec" value! dup payloadHash swap "payloadHash" value! dup messages swap "messages" value! typed-hash
+  { commitment }
+  value-record dup sequence swap "sequence" value! dup nextRoot swap "root" value! dup commitment swap "commitment" value! "head" store-storage
+  value-record
+  dup sequence swap "sequence" value!
+  dup commitment swap "commitment" value!
+  dup payloadHash swap "payloadHash" value!
+  "CheckpointAccepted" emit-event
+  commitment exit
+  ;
+
+: executeMessage
+  { sequence index message }
+  msg-value@ 0 = if "initialized" storage@ true = not not else false then if sequence 0 > not not else false then if index 8 < not not else false then "Invalid message request" require
+  message validateMessage
+  sequence index message messageDigest
+  { messageId }
+  sequence index pendingSlot storage@ messageId = "Message absent, altered or already consumed" require
+  sequence index pendingSlot delete-storage
+  value-record dup messageId swap "messageId" value! dup message "value" value@ swap "value" value! "record" "receiver" storage@ contract-call!
+  { result }
+  value-record
+  dup sequence swap "sequence" value!
+  dup index swap "index" value!
+  dup messageId swap "messageId" value!
+  "MessageExecuted" emit-event
+  result exit
+  ;
+
+: getHead
+  "head" storage@ exit
+  ;
+
+: getMetadata
+  value-record dup "initialized" storage@ true = swap "initialized" value! dup "publisher" storage@ swap "publisher" value! dup "publisherEpoch" storage@ swap "publisherEpoch" value! dup "receiver" storage@ swap "receiver" value! dup "adminTokenId" storage@ swap "adminTokenId" value! dup identity swap "identity" value! dup 8192 swap "maxPayloadBytes" value! dup 8 swap "maxMessages" value! exit
+  ;
+
+: getPending
+  { sequence index }
+  sequence index pendingSlot storage@ exit
+  ;
+
+: main
+  "method" msg@ case/
+    "initialize" of
+      "publisher" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument publisher: expected address" contract-throw then
+      "receiver" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument receiver: expected address" contract-throw then
+      "initialRoot" msg@
+      dup typeof "string" = not if "Invalid argument initialRoot: expected string" contract-throw then
+      initialize endof
+    "setPublisher" of
+      "expectedEpoch" msg@
+      dup typeof "bigint" = not if "Invalid argument expectedEpoch: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument expectedEpoch: expected u64" contract-throw then
+      "publisher" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument publisher: expected address" contract-throw then
+      setPublisher endof
+    "accept" of
+      "sequence" msg@
+      dup typeof "bigint" = not if "Invalid argument sequence: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument sequence: expected u64" contract-throw then
+      "publisherEpoch" msg@
+      dup typeof "bigint" = not if "Invalid argument publisherEpoch: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument publisherEpoch: expected u64" contract-throw then
+      "previousRoot" msg@
+      dup typeof "string" = not if "Invalid argument previousRoot: expected string" contract-throw then
+      "nextRoot" msg@
+      dup typeof "string" = not if "Invalid argument nextRoot: expected string" contract-throw then
+      "snapshotHeight" msg@
+      dup typeof "bigint" = not if "Invalid argument snapshotHeight: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument snapshotHeight: expected u64" contract-throw then
+      "snapshotHash" msg@
+      dup typeof "string" = not if "Invalid argument snapshotHash: expected string" contract-throw then
+      "payloadHex" msg@
+      dup typeof "string" = not if "Invalid argument payloadHex: expected string" contract-throw then
+      "messages" msg@
+      accept endof
+    "executeMessage" of
+      "sequence" msg@
+      dup typeof "bigint" = not if "Invalid argument sequence: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument sequence: expected u64" contract-throw then
+      "index" msg@
+      dup typeof "bigint" = not if "Invalid argument index: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument index: expected u64" contract-throw then
+      "message" msg@
+      executeMessage endof
+    "getHead" of
+      getHead endof
+    "getMetadata" of
+      getMetadata endof
+    "getPending" of
+      "sequence" msg@
+      dup typeof "bigint" = not if "Invalid argument sequence: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument sequence: expected u64" contract-throw then
+      "index" msg@
+      dup typeof "bigint" = not if "Invalid argument index: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument index: expected u64" contract-throw then
+      getPending endof
+    default "Method not found" contract-throw
+  /case ;

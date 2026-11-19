@@ -1,0 +1,307 @@
+: packageSlot
+  { name version }
+  "package:" name string-concat ":" version string-concat string-concat exit
+  ;
+
+: ownerSlot
+  { name }
+  "package-owner:" name string-concat exit
+  ;
+
+: currentSlot
+  { name }
+  "package-current:" name string-concat exit
+  ;
+
+: indexSlot
+  { index }
+  "package-index:" index string-concat exit
+  ;
+
+: currentCount
+  "count" storage@ null? if
+    0 exit
+  then
+  "count" storage@ exit
+  ;
+
+: validName
+  { name }
+  name canonical-name? if name value-length 96 <= not not else false then exit
+  ;
+
+: validVersion
+  { version }
+  version canonical-name? if version value-length 64 <= not not else false then if version "." string-contains? not not else false then exit
+  ;
+
+: validateSource
+  { source sourceHash }
+  source value-length 0 > if source value-length 49152 <= not not else false then "Package source size is invalid" require
+  sourceHash value-length 64 = if source keccak256 sourceHash = not not else false then "Package source hash mismatch" require
+  true exit
+  ;
+
+: validateSourceCid
+  { sourceCid }
+  sourceCid null? if true else sourceCid typeof "string" = if sourceCid file-cid? not not else false then not not then "Invalid package FILE CID" require
+  true exit
+  ;
+
+: validateCapabilities
+  { hostCapabilities }
+  hostCapabilities value-length 32 <= "Too many declared host capabilities" require
+  value-list
+  { checked }
+  0
+  { index }
+  begin
+    index hostCapabilities value-length < while
+    hostCapabilities index value-index@
+    { capability }
+    capability typeof "string" = if capability value-length 64 <= not not else false then if capability service-target? not not else false then "Invalid declared host capability" require
+    checked capability value-includes? not "Duplicate declared host capability" require
+    capability checked value-push set> checked
+    index 1 + set> index
+  repeat
+  true exit
+  ;
+
+: updatedRecord
+  { existing statusValue compileStatusValue deploymentsValue }
+  value-record dup existing "name" value@ swap "name" value! dup existing "version" value@ swap "version" value! dup existing "owner" value@ swap "owner" value! dup existing "description" value@ swap "description" value! dup existing "sourceHash" value@ swap "sourceHash" value! dup existing "sourceCid" value@ swap "sourceCid" value! dup existing "hostCapabilities" value@ swap "hostCapabilities" value! dup compileStatusValue swap "compileStatus" value! dup statusValue swap "status" value! dup deploymentsValue swap "deployments" value! dup existing "index" value@ swap "index" value! dup existing "revision" value@ 1 + swap "revision" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup block-index@ swap "updatedAtHeight" value! exit
+  ;
+
+: publish
+  { name version source sourceHash sourceCid description hostCapabilities }
+  msg-value@ 0 = "Package publication does not accept value" require
+  msg-sender@ account-address? "Package owner must be an account" require
+  name validName "Invalid package name" require
+  version validVersion "Invalid package version" require
+  source sourceHash validateSource
+  { validSource }
+  sourceCid validateSourceCid
+  { validCid }
+  hostCapabilities validateCapabilities
+  { validCapabilities }
+  validSource if validCid not not else false then if validCapabilities not not else false then "Invalid package manifest" require
+  description value-length 512 <= "Package description too long" require
+  name version packageSlot storage@ null? "Package version already exists" require
+  name ownerSlot storage@
+  { namespaceOwner }
+  namespaceOwner null? if
+    msg-sender@ name ownerSlot store-storage
+  else
+    namespaceOwner msg-sender@ = "Only the package namespace owner can publish versions" require
+  then
+  currentCount
+  { count }
+  count 256 < "Package registry is full" require
+  count 1 +
+  { index }
+  value-record dup name swap "name" value! dup version swap "version" value! dup msg-sender@ swap "owner" value! dup description swap "description" value! dup sourceHash swap "sourceHash" value! dup sourceCid swap "sourceCid" value! dup hostCapabilities swap "hostCapabilities" value! dup "pending" swap "compileStatus" value! dup "active" swap "status" value! dup value-list swap "deployments" value! dup index swap "index" value! dup 1 swap "revision" value! dup block-index@ swap "createdAtHeight" value! dup block-index@ swap "updatedAtHeight" value!
+  { package }
+  package name version packageSlot store-storage
+  value-record dup name swap "name" value! dup version swap "version" value! index indexSlot store-storage
+  version name currentSlot store-storage
+  index "count" store-storage
+  value-record
+  dup name swap "name" value!
+  dup version swap "version" value!
+  dup msg-sender@ swap "owner" value!
+  dup sourceHash swap "sourceHash" value!
+  dup sourceCid swap "sourceCid" value!
+  "PackagePublished" emit-event
+  value-record
+  dup name swap "name" value!
+  dup version swap "version" value!
+  dup msg-sender@ swap "owner" value!
+  "PackageCurrentChanged" emit-event
+  package exit
+  ;
+
+: setCurrent
+  { name version }
+  name validName if version validVersion not not else false then "Invalid package name or version" require
+  name ownerSlot storage@ msg-sender@ = "Only the package namespace owner can select current version" require
+  name version packageSlot storage@
+  { existing }
+  existing null? not if existing "status" value@ "active" = not not else false then "Active package version not found" require
+  version name currentSlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup version swap "version" value!
+  dup msg-sender@ swap "owner" value!
+  "PackageCurrentChanged" emit-event
+  existing exit
+  ;
+
+: deployPackage
+  { name version source salt initData }
+  msg-value@ 0 = "Package deployment does not accept value" require
+  name validName if version validVersion not not else false then "Invalid package name or version" require
+  salt canonical-name? "Invalid package deployment salt" require
+  name version packageSlot storage@
+  { existing }
+  existing null? not if existing "status" value@ "active" = not not else false then "Active package version not found" require
+  existing "owner" value@ msg-sender@ = "Only the package owner can deploy registered source" require
+  source existing "sourceHash" value@ validateSource
+  { validSource }
+  validSource "Registered package source mismatch" require
+  existing "deployments" value@ value-length 16 < "Package deployment list is full" require
+  initData source salt contract-deploy!
+  { childAddress }
+  childAddress existing "deployments" value@ value-push
+  { deployments }
+  existing existing "status" value@ "validated" deployments updatedRecord
+  { updated }
+  updated name version packageSlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup version swap "version" value!
+  dup childAddress swap "contractAddress" value!
+  dup deployments value-length swap "deploymentIndex" value!
+  "PackageDeployed" emit-event
+  childAddress exit
+  ;
+
+: deprecate
+  { name version }
+  name validName if version validVersion not not else false then "Invalid package name or version" require
+  name version packageSlot storage@
+  { existing }
+  existing null? not "Package version not found" require
+  existing "owner" value@ msg-sender@ = "Only the package owner can deprecate version" require
+  existing "status" value@ "active" = "Package version is already deprecated" require
+  existing "deprecated" existing "compileStatus" value@ existing "deployments" value@ updatedRecord
+  { updated }
+  updated name version packageSlot store-storage
+  name currentSlot storage@ version = if
+    null name currentSlot store-storage
+  then
+  value-record
+  dup name swap "name" value!
+  dup version swap "version" value!
+  dup msg-sender@ swap "owner" value!
+  "PackageDeprecated" emit-event
+  updated exit
+  ;
+
+: get
+  { name version }
+  name validName if version validVersion not not else false then "Invalid package name or version" require
+  name version packageSlot storage@ exit
+  ;
+
+: resolve
+  { name version }
+  name validName if version validVersion not not else false then "Invalid package name or version" require
+  name version packageSlot storage@
+  { package }
+  package null? if true else package "status" value@ "active" not= not not then if
+    null exit
+  then
+  package exit
+  ;
+
+: resolveCurrent
+  { name }
+  name validName "Invalid package name" require
+  name currentSlot storage@
+  { version }
+  version null? if
+    null exit
+  then
+  name version packageSlot storage@ exit
+  ;
+
+: list
+  { cursor limit }
+  limit 0 > if limit 50 <= not not else false then "Invalid package page size" require
+  currentCount
+  { count }
+  cursor count <= "Package cursor exceeds registry" require
+  value-list
+  { packages }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor count < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    nextCursor indexSlot storage@
+    { key }
+    key "name" value@ key "version" value@ packageSlot storage@ packages value-push set> packages
+    selected 1 + set> selected
+  repeat
+  value-record dup packages swap "packages" value! dup nextCursor swap "nextCursor" value! dup nextCursor count < swap "hasMore" value! dup count swap "total" value! exit
+  ;
+
+: main
+  "method" msg@ case/
+    "publish" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "version" msg@
+      dup typeof "string" = not if "Invalid argument version: expected string" contract-throw then
+      "source" msg@
+      dup typeof "string" = not if "Invalid argument source: expected string" contract-throw then
+      "sourceHash" msg@
+      dup typeof "string" = not if "Invalid argument sourceHash: expected string" contract-throw then
+      "sourceCid" msg@
+      "description" msg@
+      dup typeof "string" = not if "Invalid argument description: expected string" contract-throw then
+      "hostCapabilities" msg@
+      dup value-list? not if "Invalid argument hostCapabilities: expected list" contract-throw then
+      publish endof
+    "setCurrent" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "version" msg@
+      dup typeof "string" = not if "Invalid argument version: expected string" contract-throw then
+      setCurrent endof
+    "deployPackage" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "version" msg@
+      dup typeof "string" = not if "Invalid argument version: expected string" contract-throw then
+      "source" msg@
+      dup typeof "string" = not if "Invalid argument source: expected string" contract-throw then
+      "salt" msg@
+      dup typeof "string" = not if "Invalid argument salt: expected string" contract-throw then
+      "initData" msg@
+      dup value-record? not if "Invalid argument initData: expected record" contract-throw then
+      deployPackage endof
+    "deprecate" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "version" msg@
+      dup typeof "string" = not if "Invalid argument version: expected string" contract-throw then
+      deprecate endof
+    "get" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "version" msg@
+      dup typeof "string" = not if "Invalid argument version: expected string" contract-throw then
+      get endof
+    "resolve" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "version" msg@
+      dup typeof "string" = not if "Invalid argument version: expected string" contract-throw then
+      resolve endof
+    "resolveCurrent" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      resolveCurrent endof
+    "list" of
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      list endof
+    default "Method not found" contract-throw
+  /case ;

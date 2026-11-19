@@ -1,0 +1,69 @@
+services:
+  validator:
+    image: ${RIADCHAIN_DEVNET_IMAGE:?build the devnet image first}
+    container_name: riadchain-validator
+    user: "1000:1000"
+    userns_mode: keep-id:uid=1000,gid=1000
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    ports:
+      - 127.0.0.1:${RIADCHAIN_VALIDATOR_RPC_PORT:-19545}:8545
+    entrypoint: ["/usr/local/bin/riadchaind"]
+    command: ["--config", "/etc/riadchain/node.toml"]
+    volumes:
+      - ${RIADCHAIN_DEVNET_FIXTURE_DIR}/validator.toml:/etc/riadchain/node.toml:ro
+      - ${RIADCHAIN_DEVNET_FIXTURE_DIR}/rpc-token:/etc/riadchain/rpc-token:ro
+      - ${RIADCHAIN_DEVNET_FIXTURE_DIR}/validator:/var/lib/riadchain
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/riadchain-cli", "--config", "/etc/riadchain/node.toml", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks:
+      riadchain-devnet:
+        ipv4_address: 172.29.251.2
+
+  backup:
+    image: ${RIADCHAIN_DEVNET_IMAGE:?build the devnet image first}
+    container_name: riadchain-backup
+    user: "1000:1000"
+    userns_mode: keep-id:uid=1000,gid=1000
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    ports:
+      - 127.0.0.1:${RIADCHAIN_BACKUP_RPC_PORT:-19546}:8545
+    entrypoint: ["/usr/local/bin/riadchaind"]
+    command: ["--config", "/etc/riadchain/node.toml"]
+    volumes:
+      - ${RIADCHAIN_DEVNET_FIXTURE_DIR}/backup.toml:/etc/riadchain/node.toml:ro
+      - ${RIADCHAIN_DEVNET_FIXTURE_DIR}/rpc-token:/etc/riadchain/rpc-token:ro
+      - ${RIADCHAIN_DEVNET_FIXTURE_DIR}/backup:/var/lib/riadchain
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/riadchain-cli", "--config", "/etc/riadchain/node.toml", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks:
+      riadchain-devnet:
+        ipv4_address: 172.29.251.3
+
+networks:
+  riadchain-devnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.251.0/29

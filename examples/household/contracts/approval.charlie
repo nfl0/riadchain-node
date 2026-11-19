@@ -1,0 +1,298 @@
+: proposalSlot
+  { proposalHash }
+  "approval:" proposalHash string-concat exit
+  ;
+
+: indexSlot
+  { index }
+  "approval-index:" index string-concat exit
+  ;
+
+: currentCount
+  "count" storage@ null? if
+    0 exit
+  then
+  "count" storage@ exit
+  ;
+
+: validProposalHash
+  { proposalHash }
+  proposalHash value-length 64 = exit
+  ;
+
+: validateSigners
+  { signers threshold creator }
+  signers value-list? "Expected signer list" require
+  signers value-length 2 >= if signers value-length 16 <= not not else false then "Signer count must be between 2 and 16" require
+  threshold 0 > if threshold signers value-length <= not not else false then "Invalid approval threshold" require
+  signers creator value-includes? "Proposal creator must be a signer" require
+  0
+  { index }
+  begin
+    index signers value-length < while
+    signers index value-index@
+    { signer }
+    signer typeof "string" = if signer account-address? not not else false then "Invalid approval signer" require
+    index 1 +
+    { duplicateIndex }
+    begin
+      duplicateIndex signers value-length < while
+      signer signers duplicateIndex value-index@ not= "Duplicate approval signer" require
+      duplicateIndex 1 + set> duplicateIndex
+    repeat
+    index 1 + set> index
+  repeat
+  true exit
+  ;
+
+: createProposal
+  { kind target actionMethod data value signers threshold expiresAtHeight label }
+  currentCount
+  { count }
+  count 256 < "Approval registry is full" require
+  expiresAtHeight block-index@ > "Approval expiry must be in the future" require
+  expiresAtHeight block-index@ - 1000000 <= "Approval lifetime is too long" require
+  label value-length 0 > if label value-length 128 <= not not else false then "Invalid approval label" require
+  signers threshold msg-sender@ validateSigners
+  { validSigners }
+  validSigners "Invalid approval signers" require
+  tx-id@
+  { proposalHash }
+  proposalHash proposalSlot storage@ null? "Approval proposal already exists" require
+  count 1 +
+  { index }
+  value-record dup proposalHash swap "proposalHash" value! dup msg-sender@ swap "creator" value! dup kind swap "kind" value! dup target swap "target" value! dup actionMethod swap "method" value! dup data swap "data" value! dup value swap "value" value! dup signers swap "signers" value! dup threshold swap "threshold" value! dup value-list msg-sender@ swap value-push swap "approvers" value! dup 1 swap "approvals" value! dup "pending" swap "status" value! dup null swap "result" value! dup label swap "label" value! dup index swap "index" value! dup block-index@ swap "createdAtHeight" value! dup expiresAtHeight swap "expiresAtHeight" value! dup null swap "executedAtHeight" value!
+  { proposal }
+  proposal proposalHash proposalSlot store-storage
+  proposalHash index indexSlot store-storage
+  index "count" store-storage
+  value-record
+  dup proposalHash swap "proposalHash" value!
+  dup msg-sender@ swap "creator" value!
+  dup kind swap "kind" value!
+  dup threshold swap "threshold" value!
+  dup expiresAtHeight swap "expiresAtHeight" value!
+  "ApprovalProposed" emit-event
+  proposal exit
+  ;
+
+: deposit
+  msg-value@ 0 > "Approval deposit must be positive" require
+  value-record
+  dup msg-sender@ swap "sender" value!
+  dup msg-value@ swap "amount" value!
+  "ApprovalFunded" emit-event
+  contract-address@ get-balance exit
+  ;
+
+: proposeCall
+  { target actionMethod data value signers threshold expiresAtHeight label }
+  target contract-address? "Approval call target must be a contract" require
+  actionMethod value-length 0 > if actionMethod value-length 64 <= not not else false then "Invalid approval method" require
+  data value-record? if data value-keys value-length 32 <= not not else false then "Invalid approval call data" require
+  "call" target actionMethod data value signers threshold expiresAtHeight label createProposal exit
+  ;
+
+: proposeTransfer
+  { recipient amount signers threshold expiresAtHeight label }
+  recipient canonical-address? "Invalid approval transfer recipient" require
+  amount 0 > "Approval transfer must be positive" require
+  "transfer" recipient "" value-record amount signers threshold expiresAtHeight label createProposal exit
+  ;
+
+: approve
+  { proposalHash }
+  proposalHash validProposalHash "Invalid approval proposal hash" require
+  proposalHash proposalSlot storage@
+  { existing }
+  existing null? not "Approval proposal not found" require
+  existing "status" value@ "pending" = "Approval proposal is not pending" require
+  block-index@ existing "expiresAtHeight" value@ <= "Approval proposal expired" require
+  existing "signers" value@ msg-sender@ value-includes? "Caller is not an approval signer" require
+  existing "approvers" value@ msg-sender@ value-includes? not "Signer already approved proposal" require
+  msg-sender@ existing "approvers" value@ value-push
+  { approvers }
+  existing "approvals" value@ 1 +
+  { approvals }
+  value-record dup existing "proposalHash" value@ swap "proposalHash" value! dup existing "creator" value@ swap "creator" value! dup existing "kind" value@ swap "kind" value! dup existing "target" value@ swap "target" value! dup existing "method" value@ swap "method" value! dup existing "data" value@ swap "data" value! dup existing "value" value@ swap "value" value! dup existing "signers" value@ swap "signers" value! dup existing "threshold" value@ swap "threshold" value! dup approvers swap "approvers" value! dup approvals swap "approvals" value! dup existing "status" value@ swap "status" value! dup existing "result" value@ swap "result" value! dup existing "label" value@ swap "label" value! dup existing "index" value@ swap "index" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup existing "expiresAtHeight" value@ swap "expiresAtHeight" value! dup existing "executedAtHeight" value@ swap "executedAtHeight" value!
+  { proposal }
+  proposal proposalHash proposalSlot store-storage
+  value-record
+  dup proposalHash swap "proposalHash" value!
+  dup msg-sender@ swap "signer" value!
+  dup approvals swap "approvals" value!
+  "ApprovalRecorded" emit-event
+  proposal exit
+  ;
+
+: execute
+  { proposalHash }
+  proposalHash validProposalHash "Invalid approval proposal hash" require
+  proposalHash proposalSlot storage@
+  { existing }
+  existing null? not "Approval proposal not found" require
+  existing "status" value@ "pending" = "Approval proposal is not pending" require
+  block-index@ existing "expiresAtHeight" value@ <= "Approval proposal expired" require
+  existing "approvals" value@ existing "threshold" value@ >= "Approval threshold not reached" require
+  true
+  { result }
+  existing "kind" value@ "call" = if
+    existing "data" value@ existing "method" value@ existing "target" value@ existing "value" value@ contract-call-value! set> result
+  else
+    existing "value" value@ existing "target" value@ transfer!
+  then
+  value-record dup existing "proposalHash" value@ swap "proposalHash" value! dup existing "creator" value@ swap "creator" value! dup existing "kind" value@ swap "kind" value! dup existing "target" value@ swap "target" value! dup existing "method" value@ swap "method" value! dup existing "data" value@ swap "data" value! dup existing "value" value@ swap "value" value! dup existing "signers" value@ swap "signers" value! dup existing "threshold" value@ swap "threshold" value! dup existing "approvers" value@ swap "approvers" value! dup existing "approvals" value@ swap "approvals" value! dup "executed" swap "status" value! dup result swap "result" value! dup existing "label" value@ swap "label" value! dup existing "index" value@ swap "index" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup existing "expiresAtHeight" value@ swap "expiresAtHeight" value! dup block-index@ swap "executedAtHeight" value!
+  { proposal }
+  proposal proposalHash proposalSlot store-storage
+  value-record
+  dup proposalHash swap "proposalHash" value!
+  dup msg-sender@ swap "executor" value!
+  dup existing "kind" value@ swap "kind" value!
+  dup existing "target" value@ swap "target" value!
+  dup existing "value" value@ swap "value" value!
+  "ApprovalExecuted" emit-event
+  proposal exit
+  ;
+
+: cancel
+  { proposalHash }
+  proposalHash validProposalHash "Invalid approval proposal hash" require
+  proposalHash proposalSlot storage@
+  { existing }
+  existing null? not "Approval proposal not found" require
+  existing "status" value@ "pending" = "Approval proposal is not pending" require
+  existing "creator" value@ msg-sender@ = "Only the creator can cancel approval" require
+  value-record dup existing "proposalHash" value@ swap "proposalHash" value! dup existing "creator" value@ swap "creator" value! dup existing "kind" value@ swap "kind" value! dup existing "target" value@ swap "target" value! dup existing "method" value@ swap "method" value! dup existing "data" value@ swap "data" value! dup existing "value" value@ swap "value" value! dup existing "signers" value@ swap "signers" value! dup existing "threshold" value@ swap "threshold" value! dup existing "approvers" value@ swap "approvers" value! dup existing "approvals" value@ swap "approvals" value! dup "cancelled" swap "status" value! dup existing "result" value@ swap "result" value! dup existing "label" value@ swap "label" value! dup existing "index" value@ swap "index" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup existing "expiresAtHeight" value@ swap "expiresAtHeight" value! dup existing "executedAtHeight" value@ swap "executedAtHeight" value!
+  { proposal }
+  proposal proposalHash proposalSlot store-storage
+  value-record
+  dup proposalHash swap "proposalHash" value!
+  dup msg-sender@ swap "creator" value!
+  "ApprovalCancelled" emit-event
+  proposal exit
+  ;
+
+: expire
+  { proposalHash }
+  proposalHash validProposalHash "Invalid approval proposal hash" require
+  proposalHash proposalSlot storage@
+  { existing }
+  existing null? not "Approval proposal not found" require
+  existing "status" value@ "pending" = "Approval proposal is not pending" require
+  block-index@ existing "expiresAtHeight" value@ > "Approval proposal has not expired" require
+  value-record dup existing "proposalHash" value@ swap "proposalHash" value! dup existing "creator" value@ swap "creator" value! dup existing "kind" value@ swap "kind" value! dup existing "target" value@ swap "target" value! dup existing "method" value@ swap "method" value! dup existing "data" value@ swap "data" value! dup existing "value" value@ swap "value" value! dup existing "signers" value@ swap "signers" value! dup existing "threshold" value@ swap "threshold" value! dup existing "approvers" value@ swap "approvers" value! dup existing "approvals" value@ swap "approvals" value! dup "expired" swap "status" value! dup existing "result" value@ swap "result" value! dup existing "label" value@ swap "label" value! dup existing "index" value@ swap "index" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup existing "expiresAtHeight" value@ swap "expiresAtHeight" value! dup existing "executedAtHeight" value@ swap "executedAtHeight" value!
+  { proposal }
+  proposal proposalHash proposalSlot store-storage
+  value-record
+  dup proposalHash swap "proposalHash" value!
+  dup msg-sender@ swap "caller" value!
+  "ApprovalExpired" emit-event
+  proposal exit
+  ;
+
+: get
+  { proposalHash }
+  proposalHash validProposalHash "Invalid approval proposal hash" require
+  proposalHash proposalSlot storage@ exit
+  ;
+
+: list
+  { cursor limit }
+  limit 0 > if limit 50 <= not not else false then "Invalid approval page size" require
+  currentCount
+  { count }
+  cursor count <= "Approval cursor exceeds registry" require
+  value-list
+  { proposals }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor count < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    nextCursor indexSlot storage@
+    { proposalHash }
+    proposalHash proposalSlot storage@ proposals value-push set> proposals
+    selected 1 + set> selected
+  repeat
+  value-record dup proposals swap "proposals" value! dup nextCursor swap "nextCursor" value! dup nextCursor count < swap "hasMore" value! dup count swap "total" value! exit
+  ;
+
+: getBalance
+  contract-address@ get-balance exit
+  ;
+
+: main
+  "method" msg@ case/
+    "deposit" of
+      deposit endof
+    "proposeCall" of
+      "target" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument target: expected address" contract-throw then
+      "actionMethod" msg@
+      dup typeof "string" = not if "Invalid argument actionMethod: expected string" contract-throw then
+      "data" msg@
+      "value" msg@
+      dup typeof "bigint" = not if "Invalid argument value: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument value: expected u64" contract-throw then
+      "signers" msg@
+      dup value-list? not if "Invalid argument signers: expected list" contract-throw then
+      "threshold" msg@
+      dup typeof "bigint" = not if "Invalid argument threshold: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument threshold: expected u64" contract-throw then
+      "expiresAtHeight" msg@
+      dup typeof "bigint" = not if "Invalid argument expiresAtHeight: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument expiresAtHeight: expected u64" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      proposeCall endof
+    "proposeTransfer" of
+      "recipient" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument recipient: expected address" contract-throw then
+      "amount" msg@
+      dup typeof "bigint" = not if "Invalid argument amount: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument amount: expected u64" contract-throw then
+      "signers" msg@
+      dup value-list? not if "Invalid argument signers: expected list" contract-throw then
+      "threshold" msg@
+      dup typeof "bigint" = not if "Invalid argument threshold: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument threshold: expected u64" contract-throw then
+      "expiresAtHeight" msg@
+      dup typeof "bigint" = not if "Invalid argument expiresAtHeight: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument expiresAtHeight: expected u64" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      proposeTransfer endof
+    "approve" of
+      "proposalHash" msg@
+      dup typeof "string" = not if "Invalid argument proposalHash: expected string" contract-throw then
+      approve endof
+    "execute" of
+      "proposalHash" msg@
+      dup typeof "string" = not if "Invalid argument proposalHash: expected string" contract-throw then
+      execute endof
+    "cancel" of
+      "proposalHash" msg@
+      dup typeof "string" = not if "Invalid argument proposalHash: expected string" contract-throw then
+      cancel endof
+    "expire" of
+      "proposalHash" msg@
+      dup typeof "string" = not if "Invalid argument proposalHash: expected string" contract-throw then
+      expire endof
+    "get" of
+      "proposalHash" msg@
+      dup typeof "string" = not if "Invalid argument proposalHash: expected string" contract-throw then
+      get endof
+    "list" of
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      list endof
+    "getBalance" of
+      getBalance endof
+    default "Method not found" contract-throw
+  /case ;

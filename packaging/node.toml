@@ -1,0 +1,14 @@
+# Prepare the node directory with riadchain-cli init before using this template.
+# Replace the genesis pin and configure the machine's exact private peers.
+data_dir = "/var/lib/riadchain"
+
+[network]
+genesis = "REPLACE_WITH_THE_96_HEX_DIGIT_GENESIS_HASH"
+peers = []
+
+[network.rpc]
+listen = "127.0.0.1:8545"
+token_file = "rpc-token"
+# Optional local receipt cache limits. Use positive integers.
+receipt_cache_blocks = 10000
+receipt_cache_mib = 128

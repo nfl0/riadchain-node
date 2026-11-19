@@ -1,0 +1,13 @@
+[workspace]
+members = ["rust/riadchain-core", "rust/riadchain-node"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+repository = "https://github.com/nfl0/riadchain-node"
+
+# Keep useful backtraces without full variable/type debug information.
+[profile.dev]
+debug = "line-tables-only"

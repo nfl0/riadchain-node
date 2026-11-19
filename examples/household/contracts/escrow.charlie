@@ -1,0 +1,179 @@
+: escrowSlot
+  { escrowId }
+  "escrow:" escrowId string-concat exit
+  ;
+
+: indexSlot
+  { index }
+  "escrow-index:" index string-concat exit
+  ;
+
+: currentCount
+  "count" storage@ null? if
+    0 exit
+  then
+  "count" storage@ exit
+  ;
+
+: validEscrowId
+  { escrowId }
+  escrowId value-length 64 = exit
+  ;
+
+: terminalRecord
+  { existing statusValue }
+  value-record dup existing "escrowId" value@ swap "escrowId" value! dup existing "depositor" value@ swap "depositor" value! dup existing "beneficiary" value@ swap "beneficiary" value! dup existing "approver" value@ swap "approver" value! dup existing "amount" value@ swap "amount" value! dup existing "timeoutHeight" value@ swap "timeoutHeight" value! dup statusValue swap "status" value! dup existing "label" value@ swap "label" value! dup existing "index" value@ swap "index" value! dup existing "createdAtHeight" value@ swap "createdAtHeight" value! dup block-index@ swap "settledAtHeight" value! exit
+  ;
+
+: create
+  { beneficiary approver timeoutHeight label }
+  msg-value@ 0 > "Escrow funding must be positive" require
+  msg-sender@ account-address? "Escrow depositor must be an account" require
+  beneficiary canonical-address? "Invalid escrow beneficiary" require
+  beneficiary msg-sender@ not= "Escrow beneficiary must differ from depositor" require
+  approver null? if true else approver typeof "string" = if approver canonical-address? not not else false then not not then "Invalid escrow approver" require
+  approver null? if true else approver msg-sender@ not= if approver beneficiary not= not not else false then not not then "Escrow approver must be independent" require
+  timeoutHeight block-index@ > "Escrow timeout must be in the future" require
+  timeoutHeight block-index@ - 1000000 <= "Escrow timeout is too far away" require
+  label value-length 0 > if label value-length 128 <= not not else false then "Invalid escrow label" require
+  currentCount
+  { count }
+  count 256 < "Escrow registry is full" require
+  tx-id@
+  { escrowId }
+  escrowId escrowSlot storage@ null? "Escrow already exists" require
+  count 1 +
+  { index }
+  value-record dup escrowId swap "escrowId" value! dup msg-sender@ swap "depositor" value! dup beneficiary swap "beneficiary" value! dup approver swap "approver" value! dup msg-value@ swap "amount" value! dup timeoutHeight swap "timeoutHeight" value! dup "funded" swap "status" value! dup label swap "label" value! dup index swap "index" value! dup block-index@ swap "createdAtHeight" value! dup null swap "settledAtHeight" value!
+  { escrow }
+  escrow escrowId escrowSlot store-storage
+  escrowId index indexSlot store-storage
+  index "count" store-storage
+  value-record
+  dup escrowId swap "escrowId" value!
+  dup msg-sender@ swap "depositor" value!
+  dup beneficiary swap "beneficiary" value!
+  dup approver swap "approver" value!
+  dup msg-value@ swap "amount" value!
+  dup timeoutHeight swap "timeoutHeight" value!
+  "EscrowCreated" emit-event
+  escrow exit
+  ;
+
+: release
+  { escrowId }
+  msg-value@ 0 = "Escrow release does not accept attached value" require
+  escrowId validEscrowId "Invalid escrow ID" require
+  escrowId escrowSlot storage@
+  { existing }
+  existing null? not "Escrow not found" require
+  existing "status" value@ "funded" = "Escrow is already settled" require
+  existing "approver" value@ null? if
+    msg-sender@ existing "depositor" value@ = "Only the depositor can release escrow" require
+  else
+    msg-sender@ existing "approver" value@ = "Only the approver can release escrow" require
+  then
+  existing "released" terminalRecord
+  { released }
+  released escrowId escrowSlot store-storage
+  existing "amount" value@ existing "beneficiary" value@ transfer!
+  value-record
+  dup escrowId swap "escrowId" value!
+  dup existing "beneficiary" value@ swap "beneficiary" value!
+  dup existing "amount" value@ swap "amount" value!
+  dup msg-sender@ swap "actor" value!
+  "EscrowReleased" emit-event
+  released exit
+  ;
+
+: refund
+  { escrowId }
+  msg-value@ 0 = "Escrow refund does not accept attached value" require
+  escrowId validEscrowId "Invalid escrow ID" require
+  escrowId escrowSlot storage@
+  { existing }
+  existing null? not "Escrow not found" require
+  existing "status" value@ "funded" = "Escrow is already settled" require
+  msg-sender@ existing "beneficiary" value@ =
+  { beneficiaryRefund }
+  existing "approver" value@ null? not if msg-sender@ existing "approver" value@ = not not else false then
+  { approverRefund }
+  msg-sender@ existing "depositor" value@ = if block-index@ existing "timeoutHeight" value@ > not not else false then
+  { timedOutRefund }
+  beneficiaryRefund if true else approverRefund not not then if true else timedOutRefund not not then "Caller cannot refund escrow" require
+  existing "refunded" terminalRecord
+  { refunded }
+  refunded escrowId escrowSlot store-storage
+  existing "amount" value@ existing "depositor" value@ transfer!
+  value-record
+  dup escrowId swap "escrowId" value!
+  dup existing "depositor" value@ swap "depositor" value!
+  dup existing "amount" value@ swap "amount" value!
+  dup msg-sender@ swap "actor" value!
+  "EscrowRefunded" emit-event
+  refunded exit
+  ;
+
+: get
+  { escrowId }
+  escrowId validEscrowId "Invalid escrow ID" require
+  escrowId escrowSlot storage@ exit
+  ;
+
+: list
+  { cursor limit }
+  limit 0 > if limit 50 <= not not else false then "Invalid escrow page size" require
+  currentCount
+  { count }
+  cursor count <= "Escrow cursor exceeds registry" require
+  value-list
+  { escrows }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor count < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    nextCursor indexSlot storage@
+    { escrowId }
+    escrowId escrowSlot storage@ escrows value-push set> escrows
+    selected 1 + set> selected
+  repeat
+  value-record dup escrows swap "escrows" value! dup nextCursor swap "nextCursor" value! dup nextCursor count < swap "hasMore" value! dup count swap "total" value! exit
+  ;
+
+: main
+  "method" msg@ case/
+    "create" of
+      "beneficiary" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument beneficiary: expected address" contract-throw then
+      "approver" msg@
+      "timeoutHeight" msg@
+      dup typeof "bigint" = not if "Invalid argument timeoutHeight: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument timeoutHeight: expected u64" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      create endof
+    "release" of
+      "escrowId" msg@
+      dup typeof "string" = not if "Invalid argument escrowId: expected string" contract-throw then
+      release endof
+    "refund" of
+      "escrowId" msg@
+      dup typeof "string" = not if "Invalid argument escrowId: expected string" contract-throw then
+      refund endof
+    "get" of
+      "escrowId" msg@
+      dup typeof "string" = not if "Invalid argument escrowId: expected string" contract-throw then
+      get endof
+    "list" of
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      list endof
+    default "Method not found" contract-throw
+  /case ;

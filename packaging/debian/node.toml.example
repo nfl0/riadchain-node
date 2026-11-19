@@ -1,0 +1,26 @@
+# Prepare the node directory with riadchain-cli init before using this template.
+# Replace the genesis pin and configure the machine's exact private peers.
+data_dir = "/var/lib/riadchain"
+
+[network]
+genesis = "REPLACE_WITH_THE_96_HEX_DIGIT_GENESIS_HASH"
+peers = []
+
+[network.rpc]
+listen = "127.0.0.1:8545"
+token_file = "rpc-token"
+# Optional local receipt cache limits. Use positive integers.
+receipt_cache_blocks = 10000
+receipt_cache_mib = 128
+
+[storage]
+# Replace with the actual dedicated dataset and its immutable GUID, not a pool GUID.
+kind = "zfs"
+dataset = "riadchain/data"
+# Obtain with: zfs get -Hp -o value guid riadchain/data
+guid = "12345678901234567890"
+# For a Proxmox VM, replace the entire storage section with the dedicated ext4
+# data filesystem's identity (obtain with: findmnt -n -o UUID /var/lib/riadchain):
+# [storage]
+# kind = "ext4"
+# uuid = "12345678-1234-1234-1234-123456789abc"

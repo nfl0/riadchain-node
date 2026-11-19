@@ -1,0 +1,6 @@
+contract ResourceGrowth {
+  method put(key: string, text: string) {
+    storageSet(key, text)
+    return true
+  }
+}

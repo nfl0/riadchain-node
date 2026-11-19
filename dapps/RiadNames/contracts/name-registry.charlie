@@ -1,0 +1,282 @@
+: nameSlot
+  { name }
+  "name:" name string-concat exit
+  ;
+
+: indexSlot
+  { index }
+  "name-index:" index string-concat exit
+  ;
+
+: currentCount
+  "count" storage@ null? if
+    0 exit
+  then
+  "count" storage@ exit
+  ;
+
+: validName
+  { name }
+  name canonical-name? if name value-length 96 <= not not else false then exit
+  ;
+
+: validOwner
+  { owner }
+  owner account-address? if owner "0x0000000000000000000000000000000000000000" not= not not else false then if owner "riad1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcgmvm5" not= not not else false then exit
+  ;
+
+: validEntityKind
+  { entityKind }
+  entityKind "machine" = if true else entityKind "robot" = not not then if true else entityKind "agent" = not not then if true else entityKind "service" = not not then if true else entityKind "person" = not not then if true else entityKind "node" = not not then exit
+  ;
+
+: validServiceTransport
+  { transport }
+  transport "connect" = if true else transport "http" = not not then if true else transport "https" = not not then if true else transport "mqtt" = not not then if true else transport "tcp" = not not then if true else transport "custom" = not not then exit
+  ;
+
+: validateDestination
+  { destination }
+  destination value-keys value-length 3 = "Destination must contain exactly kind, target, and transport" require
+  destination "kind" value@ typeof "string" = "Destination kind must be a string" require
+  destination "target" value@ typeof "string" = "Destination target must be a string" require
+  destination "transport" value@ typeof "string" = "Destination transport must be a string" require
+  destination "kind" value@ "address" = if
+    destination "target" value@ account-address? "Invalid account address destination" require
+    destination "transport" value@ "" = "Address destination cannot declare a transport" require
+    true exit
+  then
+  destination "kind" value@ "contract" = if
+    destination "target" value@ contract-address? "Invalid contract destination" require
+    destination "transport" value@ "" = "Contract destination cannot declare a transport" require
+    true exit
+  then
+  destination "kind" value@ "file" = if
+    destination "target" value@ file-cid? "Invalid FILE destination" require
+    destination "transport" value@ "" = "FILE destination cannot declare a transport" require
+    true exit
+  then
+  destination "kind" value@ "service" = if
+    destination "transport" value@ validServiceTransport "Invalid service transport" require
+    destination "target" value@ service-target? "Invalid service target" require
+    true exit
+  then
+  false "Invalid destination kind" require
+  false exit
+  ;
+
+: validateProfile
+  { label entityKind destination metadata }
+  label value-length 0 > if label value-length 80 <= not not else false then "Label must contain 1-80 UTF-8 bytes" require
+  entityKind validEntityKind "Invalid entity kind" require
+  destination validateDestination
+  { valid }
+  valid "Invalid destination" require
+  metadata value-length 512 <= "Name metadata too long" require
+  true exit
+  ;
+
+: activeOwnedEntry
+  { name expectedRevision }
+  name validName "Invalid name" require
+  name nameSlot storage@
+  { existing }
+  existing null? not "Name not found" require
+  existing "status" value@ "active" = "Name is permanently revoked" require
+  existing "owner" value@ msg-sender@ = "Only the owner can change this name" require
+  existing "revision" value@ expectedRevision = "Name changed since review" require
+  existing "revision" value@ 18446744073709551615 < "Name revision limit reached" require
+  existing exit
+  ;
+
+: register
+  { name label entityKind destination metadata }
+  name validName "Invalid name" require
+  msg-sender@ validOwner "Name owner must be a nonzero account address" require
+  label entityKind destination metadata validateProfile
+  { valid }
+  valid "Invalid profile" require
+  name nameSlot storage@ null? "Name is already registered" require
+  currentCount
+  { count }
+  count 4096 < "Name registry is full" require
+  count 1 +
+  { index }
+  value-record dup name swap "name" value! dup msg-sender@ swap "owner" value! dup label swap "label" value! dup entityKind swap "entityKind" value! dup destination swap "destination" value! dup metadata swap "metadata" value! dup "active" swap "status" value! dup index swap "index" value! dup 1 swap "revision" value! dup block-index@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name nameSlot store-storage
+  name index indexSlot store-storage
+  index "count" store-storage
+  value-record
+  dup name swap "name" value!
+  dup msg-sender@ swap "owner" value!
+  dup entityKind swap "entityKind" value!
+  dup destination "kind" value@ swap "kind" value!
+  dup destination "target" value@ swap "target" value!
+  "NameRegistered" emit-event
+  entry exit
+  ;
+
+: update
+  { name label entityKind destination metadata expectedRevision }
+  name expectedRevision activeOwnedEntry
+  { existing }
+  label entityKind destination metadata validateProfile
+  { valid }
+  valid "Invalid profile" require
+  existing "revision" value@ 1 +
+  { revision }
+  value-record dup existing "name" value@ swap "name" value! dup existing "owner" value@ swap "owner" value! dup label swap "label" value! dup entityKind swap "entityKind" value! dup destination swap "destination" value! dup metadata swap "metadata" value! dup existing "status" value@ swap "status" value! dup existing "index" value@ swap "index" value! dup revision swap "revision" value! dup existing "createdAtBlock" value@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name nameSlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup msg-sender@ swap "owner" value!
+  dup entityKind swap "entityKind" value!
+  dup destination "kind" value@ swap "kind" value!
+  dup destination "target" value@ swap "target" value!
+  dup revision swap "revision" value!
+  "NameUpdated" emit-event
+  entry exit
+  ;
+
+: transferOwnership
+  { name owner expectedRevision }
+  name expectedRevision activeOwnedEntry
+  { existing }
+  owner validOwner "New owner must be a canonical nonzero account address" require
+  owner existing "owner" value@ not= "Owner is unchanged" require
+  existing "revision" value@ 1 +
+  { revision }
+  value-record dup existing "name" value@ swap "name" value! dup owner swap "owner" value! dup existing "label" value@ swap "label" value! dup existing "entityKind" value@ swap "entityKind" value! dup existing "destination" value@ swap "destination" value! dup existing "metadata" value@ swap "metadata" value! dup existing "status" value@ swap "status" value! dup existing "index" value@ swap "index" value! dup revision swap "revision" value! dup existing "createdAtBlock" value@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name nameSlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup existing "owner" value@ swap "previousOwner" value!
+  dup owner swap "owner" value!
+  dup revision swap "revision" value!
+  "NameOwnerTransferred" emit-event
+  entry exit
+  ;
+
+: revoke
+  { name expectedRevision }
+  name expectedRevision activeOwnedEntry
+  { existing }
+  existing "revision" value@ 1 +
+  { revision }
+  value-record dup existing "name" value@ swap "name" value! dup existing "owner" value@ swap "owner" value! dup existing "label" value@ swap "label" value! dup existing "entityKind" value@ swap "entityKind" value! dup existing "destination" value@ swap "destination" value! dup existing "metadata" value@ swap "metadata" value! dup "revoked" swap "status" value! dup existing "index" value@ swap "index" value! dup revision swap "revision" value! dup existing "createdAtBlock" value@ swap "createdAtBlock" value! dup block-index@ swap "updatedAtBlock" value!
+  { entry }
+  entry name nameSlot store-storage
+  value-record
+  dup name swap "name" value!
+  dup msg-sender@ swap "owner" value!
+  dup revision swap "revision" value!
+  "NameRevoked" emit-event
+  entry exit
+  ;
+
+: get
+  { name }
+  name validName "Invalid name" require
+  name nameSlot storage@ exit
+  ;
+
+: resolve
+  { name }
+  name validName "Invalid name" require
+  name nameSlot storage@
+  { entry }
+  entry null? if true else entry "status" value@ "active" not= not not then if
+    null exit
+  then
+  entry "destination" value@ exit
+  ;
+
+: list
+  { cursor limit }
+  limit 0 > if limit 50 <= not not else false then "Invalid name page size" require
+  currentCount
+  { count }
+  cursor count <= "Name cursor exceeds registry" require
+  value-list
+  { entries }
+  cursor
+  { nextCursor }
+  0
+  { selected }
+  begin
+    nextCursor count < if selected limit < not not else false then while
+    nextCursor 1 + set> nextCursor
+    nextCursor indexSlot storage@
+    { name }
+    name nameSlot storage@ entries value-push set> entries
+    selected 1 + set> selected
+  repeat
+  value-record dup entries swap "entries" value! dup nextCursor swap "nextCursor" value! dup nextCursor count < swap "hasMore" value! dup count swap "total" value! exit
+  ;
+
+: main
+  "method" msg@ case/
+    "register" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      "entityKind" msg@
+      dup typeof "string" = not if "Invalid argument entityKind: expected string" contract-throw then
+      "destination" msg@
+      dup value-record? not if "Invalid argument destination: expected record" contract-throw then
+      "metadata" msg@
+      dup typeof "string" = not if "Invalid argument metadata: expected string" contract-throw then
+      register endof
+    "update" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "label" msg@
+      dup typeof "string" = not if "Invalid argument label: expected string" contract-throw then
+      "entityKind" msg@
+      dup typeof "string" = not if "Invalid argument entityKind: expected string" contract-throw then
+      "destination" msg@
+      dup value-record? not if "Invalid argument destination: expected record" contract-throw then
+      "metadata" msg@
+      dup typeof "string" = not if "Invalid argument metadata: expected string" contract-throw then
+      "expectedRevision" msg@
+      dup typeof "bigint" = not if "Invalid argument expectedRevision: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument expectedRevision: expected u64" contract-throw then
+      update endof
+    "transferOwnership" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "owner" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument owner: expected address" contract-throw then
+      "expectedRevision" msg@
+      dup typeof "bigint" = not if "Invalid argument expectedRevision: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument expectedRevision: expected u64" contract-throw then
+      transferOwnership endof
+    "revoke" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      "expectedRevision" msg@
+      dup typeof "bigint" = not if "Invalid argument expectedRevision: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument expectedRevision: expected u64" contract-throw then
+      revoke endof
+    "get" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      get endof
+    "resolve" of
+      "name" msg@
+      dup typeof "string" = not if "Invalid argument name: expected string" contract-throw then
+      resolve endof
+    "list" of
+      "cursor" msg@
+      dup typeof "bigint" = not if "Invalid argument cursor: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument cursor: expected u64" contract-throw then
+      "limit" msg@
+      dup typeof "bigint" = not if "Invalid argument limit: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument limit: expected u64" contract-throw then
+      list endof
+    default "Method not found" contract-throw
+  /case ;

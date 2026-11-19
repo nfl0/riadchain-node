@@ -1,0 +1,21 @@
+contract ResourceProbe {
+  storage current: u64
+  storage text: string
+  event Changed(value: u64)
+
+  method write(value: u64, text: string) {
+    storage.current = value
+    storage.text = text
+    emit Changed(value)
+    return value
+  }
+
+  method fail(value: u64, text: string) {
+    storage.current = value
+    storage.text = text
+    emit Changed(value)
+    require(false, "Expected resource probe failure")
+  }
+
+  view method read() { return storage.text }
+}

@@ -1,0 +1,58 @@
+: initialize
+  { checkpoint }
+  msg-sender@ "0x1111111111111111111111111111111111111111" = if msg-value@ 0 = not not else false then if "checkpoint" storage@ null = not not else false then if checkpoint canonical-address? not not else false then if checkpoint contract-address? not not else false then "Pinned initializer required" require
+  checkpoint "checkpoint" store-storage
+  false "paused" store-storage
+  0 "count" store-storage
+  ;
+
+: setPaused
+  { paused }
+  "checkpoint" storage@
+  { checkpoint }
+  msg-value@ 0 = if checkpoint typeof "string" = not not else false then if checkpoint canonical-address? not not else false then if checkpoint contract-address? not not else false then "Initialized receiver and zero value required" require
+  value-record "getMetadata" checkpoint contract-call!
+  { metadata }
+  metadata value-record? if metadata "initialized" value@ true = not not else false then if metadata "adminTokenId" value@ typeof "bigint" = not not else false then if metadata "adminTokenId" value@ 0 > not not else false then if metadata "adminTokenId" value@ 340282366920938463463374607431768211455 <= not not else false then "Initialized checkpoint and canonical admin token required" require
+  value-record dup metadata "adminTokenId" value@ swap "tokenId" value! dup msg-sender@ swap "owner" value! "balance" "0x0000000000000000000000000000000000001000" contract-call! 1 = "Admin NFT required" require
+  paused "paused" store-storage
+  ;
+
+: record
+  { messageId value }
+  msg-value@ 0 = if msg-sender@ "checkpoint" storage@ = not not else false then if "paused" storage@ false = not not else false then "Receiver unavailable or unauthorized" require
+  messageId value-length 64 = if "count" storage@ 18446744073709551615 < not not else false then "Invalid message" require
+  "count" storage@ 1 + "count" store-storage
+  value-record dup messageId swap "messageId" value! dup value swap "value" value! "latest" store-storage
+  value-record
+  dup messageId swap "messageId" value!
+  dup value swap "value" value!
+  "ReadingRecorded" emit-event
+  "count" storage@ exit
+  ;
+
+: getLatest
+  value-record dup "count" storage@ swap "count" value! dup "latest" storage@ swap "latest" value! dup "paused" storage@ swap "paused" value! exit
+  ;
+
+: main
+  "method" msg@ case/
+    "initialize" of
+      "checkpoint" msg@
+      dup typeof "string" = over address-valid? and not if "Invalid argument checkpoint: expected address" contract-throw then
+      initialize endof
+    "setPaused" of
+      "paused" msg@
+      dup typeof "boolean" = not if "Invalid argument paused: expected bool" contract-throw then
+      setPaused endof
+    "record" of
+      "messageId" msg@
+      dup typeof "string" = not if "Invalid argument messageId: expected string" contract-throw then
+      "value" msg@
+      dup typeof "bigint" = not if "Invalid argument value: expected u64" contract-throw then
+      dup 64 false integer-fits? not if "Invalid argument value: expected u64" contract-throw then
+      record endof
+    "getLatest" of
+      getLatest endof
+    default "Method not found" contract-throw
+  /case ;
