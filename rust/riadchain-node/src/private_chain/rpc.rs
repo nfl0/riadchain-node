@@ -50,7 +50,7 @@ const MAX_CONTRACT_ARGS: usize = 32 * 1024;
 const MAX_VIEW_RESPONSE: usize = 256 * 1024;
 const BLOCK_READ_BUDGET: u64 = 2 * 1024 * 1024;
 const MAX_BLOCK_DETAIL_BYTES: usize = 1024 * 1024;
-const BLOCK_EXECUTION_REPLAY_TIMEOUT: Duration = Duration::from_secs(45);
+const HISTORICAL_REPLAY_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_EVENT_OFFSET: u32 = 10_000;
 const UPLOAD_IDLE: Duration = Duration::from_secs(120);
 
@@ -63,7 +63,7 @@ pub(super) struct RpcConfig {
 
 struct Upload {
     id: TransactionId,
-    file: std::fs::File,
+    file: tempfile::NamedTempFile,
     received: u64,
     expires: Instant,
     complete: bool,
@@ -311,6 +311,12 @@ impl Drop for CancelHistoricalReplay {
     }
 }
 
+fn replay_cancelled(stopping: &AtomicBool, disconnected: &AtomicBool, started: Instant) -> bool {
+    stopping.load(Ordering::Acquire)
+        || disconnected.load(Ordering::Acquire)
+        || started.elapsed() >= HISTORICAL_REPLAY_TIMEOUT
+}
+
 async fn dispatch_request(
     state: &Arc<State>,
     method: &str,
@@ -353,9 +359,7 @@ async fn dispatch_request(
         return tokio::task::spawn_blocking(move || {
             state
                 .get_block_execution(request, || {
-                    stopping.load(Ordering::Acquire)
-                        || disconnected.load(Ordering::Acquire)
-                        || started.elapsed() >= BLOCK_EXECUTION_REPLAY_TIMEOUT
+                    replay_cancelled(&stopping, &disconnected, started)
                 })
                 .map(|page| page.encode_to_vec())
         })
@@ -383,13 +387,14 @@ async fn dispatch_request(
     let disconnected = cancellation.0.clone();
     let state = state.clone();
     let stopping = stopping.clone();
+    let started = Instant::now();
     // Hold the permit until the worker cooperatively stops, even if its HTTP
     // request disappears while it is replaying the signed history.
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         state
             .list_historical_events(request, || {
-                stopping.load(Ordering::Acquire) || disconnected.load(Ordering::Acquire)
+                replay_cancelled(&stopping, &disconnected, started)
             })
             .map(|page| page.encode_to_vec())
     })
@@ -931,17 +936,7 @@ impl State {
                 Some(_) => return Err(RpcError::bad_request("invalid older event window")),
                 None => anchor.height,
             };
-            let from_height = if request.from_height == 0 {
-                let interval = super::checkpoint::INTERVAL;
-                upper.saturating_sub(1) / interval * interval + 1
-            } else {
-                request.from_height
-            };
-            if from_height > upper.max(1) {
-                return Err(RpcError::bad_request(
-                    "event range starts above the anchored height",
-                ));
-            }
+            let from_height = historical_event_start(upper, request.from_height)?;
             let replay = history.replay_reader(upper)?;
             (anchor, from_height, replay)
         };
@@ -1550,32 +1545,18 @@ impl State {
             (item, inbox, waits_for_peer)
         };
         let id = item.original_id();
-        if let TransactionPayload::File(file) = &item.tx.payload {
-            if self.archive.verify(&file.cid, file.size).is_err() {
-                let mut staging = self
-                    .upload
-                    .lock()
-                    .map_err(|_| RpcError::internal("upload slot unavailable"))?;
-                let Some(upload) = staging
-                    .as_mut()
-                    .filter(|upload| upload.id == id && upload.complete)
-                else {
-                    return Err(conflict("stage all original FILE bytes before submitting"));
-                };
-                upload
-                    .file
-                    .seek(SeekFrom::Start(0))
-                    .map_err(NodeError::from)?;
-                self.archive
-                    .stage_reader(&file.cid, file.size, &mut upload.file)
-                    .map_err(RpcError::internal)?;
-            }
+        let archived = if let TransactionPayload::File(file) = &item.tx.payload
+            && self.archive.verify(&file.cid, file.size).is_ok()
+        {
             if waits_for_peer {
                 self.archive
                     .verify_durable(&file.cid, file.size)
                     .map_err(RpcError::internal)?;
             }
-        }
+            true
+        } else {
+            false
+        };
         let mut history = lock_history(&self.history)?;
         let existing = transaction_status(&mut history, &self.directory, &id)?;
         if existing.status != "unknown" {
@@ -1585,12 +1566,39 @@ impl State {
             return Ok(existing);
         }
         self.producer(&history)?;
+        if inbox.pending()?.is_some() {
+            return Err(conflict("a transaction already occupies the node inbox"));
+        }
         check_candidate(history.chain(), &item)?;
-        inbox.admit_wallet(item)?;
         let mut staging = self
             .upload
             .lock()
             .map_err(|_| RpcError::internal("upload slot unavailable"))?;
+        // Only an executable original can reserve durable staging. Its bytes
+        // remain outside the archive until signed history confirms them.
+        if let TransactionPayload::File(file) = &item.tx.payload
+            && !archived
+        {
+            self.archive
+                .reconcile_wallet_uploads(&history.chain().files, Some(&file.cid))
+                .map_err(RpcError::internal)?;
+            if staging
+                .as_ref()
+                .is_some_and(|upload| upload.id == id && upload.complete)
+            {
+                let upload = staging.take().expect("the completed upload slot is locked");
+                self.archive
+                    .retain_wallet_upload(&file.cid, file.size, upload.file)
+                    .map_err(RpcError::internal)?;
+            } else if self
+                .archive
+                .open_candidate_file(&file.cid, file.size)
+                .is_err()
+            {
+                return Err(conflict("stage all original FILE bytes before submitting"));
+            }
+        }
+        inbox.admit_wallet(item)?;
         if staging.as_ref().is_some_and(|upload| upload.id == id) {
             *staging = None;
         }
@@ -1633,15 +1641,33 @@ impl State {
         if item.tx.capability_authorization().is_some() {
             check_wallet_capability(chain, &item.tx)?;
         }
-        if file_waiting_enabled(chain)
-            && matches!(Inbox::file_waiting(&self.directory).pending()?,
-                Some(Pending::Wallet(waiting)) if waiting.original_id() != item.original_id())
-        {
+        let waits_for_peer = file_waiting_enabled(chain);
+        let inbox = if waits_for_peer {
+            Inbox::file_waiting(&self.directory)
+        } else {
+            Inbox::new(&self.directory)
+        };
+        let pending = inbox.pending()?;
+        let known = matches!(&pending, Some(Pending::Wallet(waiting))
+            if waiting.original_id() == item.original_id());
+        if waits_for_peer && pending.is_some() && !known {
             return Err(conflict("the original FILE is waiting for its peer"));
         }
         drop(history);
         if self.archive.has_object(&file.cid, file.size) {
             return verify_existing_chunk(&self.archive, &file.cid, file.size, &request);
+        }
+        if known {
+            let mut saved = self
+                .archive
+                .open_candidate_file(&file.cid, file.size)
+                .map_err(RpcError::internal)?;
+            saved
+                .seek(SeekFrom::Start(request.offset))
+                .map_err(NodeError::from)?;
+            let mut bytes = vec![0; request.content.len()];
+            saved.read_exact(&mut bytes).map_err(NodeError::from)?;
+            return check_saved_chunk(&bytes, file.size, &request);
         }
         let mut slot = self
             .upload
@@ -1656,7 +1682,10 @@ impl State {
         if slot.is_none() && request.offset == 0 {
             *slot = Some(Upload {
                 id: item.tx.id.clone(),
-                file: self.archive.incoming_file().map_err(RpcError::internal)?,
+                file: self
+                    .archive
+                    .open_wallet_upload()
+                    .map_err(RpcError::internal)?,
                 received: 0,
                 expires: Instant::now() + UPLOAD_IDLE,
                 complete: false,
@@ -1667,7 +1696,7 @@ impl State {
                 "resume at offset zero or wait for the current upload",
             ));
         };
-        let reader = &mut upload.file;
+        let reader = upload.file.as_file_mut();
         if request.offset < upload.received && end <= upload.received {
             reader
                 .seek(SeekFrom::Start(request.offset))
@@ -1699,6 +1728,7 @@ impl State {
                     "staged FILE does not match signed CID and size",
                 ));
             }
+            reader.sync_all().map_err(NodeError::from)?;
             upload.complete = true;
         }
         upload.expires = Instant::now() + UPLOAD_IDLE;
@@ -1737,6 +1767,24 @@ impl State {
             content,
         })
     }
+}
+
+fn historical_event_start(upper: u64, requested: u64) -> Call<u64> {
+    let interval = super::checkpoint::INTERVAL;
+    if requested == 0 {
+        return Ok(upper.saturating_sub(1) / interval * interval + 1);
+    }
+    if requested > upper.max(1) {
+        return Err(RpcError::bad_request(
+            "event range starts above the anchored height",
+        ));
+    }
+    if upper.saturating_sub(requested) >= interval {
+        return Err(RpcError::bad_request(
+            "historical event queries cover at most one checkpoint interval",
+        ));
+    }
+    Ok(requested)
 }
 
 fn event_query(request: &pb::NetworkEventPageRequest) -> Call<(Address, usize)> {
@@ -2136,6 +2184,14 @@ fn verify_existing_chunk(
     archive
         .read_chunk(cid, size, request.offset, &mut bytes)
         .map_err(RpcError::internal)?;
+    check_saved_chunk(&bytes, size, request)
+}
+
+fn check_saved_chunk(
+    bytes: &[u8],
+    size: u64,
+    request: &pb::NetworkStageFileRequest,
+) -> Call<pb::NetworkStageFileResponse> {
     if bytes != request.content {
         return Err(conflict("FILE bytes differ at the original offset"));
     }
@@ -2613,6 +2669,30 @@ mod tests {
     use crate::private_chain::{SigningKey, demo::fixture, signatures::Suite};
     use crate::types::PQ_PRODUCTION_SIGNER_SYSTEM_CONTRACT_ADDRESS;
     use crate::unixfs::describe_bytes;
+
+    #[test]
+    fn historical_events_share_the_replay_budget_and_page_window() {
+        let interval = super::super::checkpoint::INTERVAL;
+        assert_eq!(
+            historical_event_start(interval + 2, 0).unwrap(),
+            interval + 1
+        );
+        assert_eq!(historical_event_start(interval + 2, 3).unwrap(), 3);
+        assert_eq!(
+            historical_event_start(interval + 2, 2).unwrap_err().status,
+            400
+        );
+        let online = AtomicBool::new(false);
+        let started = Instant::now();
+        assert!(!replay_cancelled(&online, &online, started));
+        assert!(replay_cancelled(
+            &online,
+            &online,
+            started - HISTORICAL_REPLAY_TIMEOUT
+        ));
+        let disconnected = AtomicBool::new(true);
+        assert!(replay_cancelled(&online, &disconnected, started));
+    }
 
     #[test]
     fn signed_block_pages_and_historical_execution_share_the_original_scope() {
@@ -3201,7 +3281,10 @@ mod tests {
             .complete
         );
         assert_eq!(rpc.submit(original.clone()).unwrap().status, "queued");
-        rpc.archive.verify(&file.cid, file.size).unwrap();
+        assert!(!rpc.archive.has_object(&file.cid, file.size));
+        rpc.archive
+            .open_candidate_file(&file.cid, file.size)
+            .unwrap();
         let (_, competing) = make_file(b"second upload");
         assert!(
             rpc.stage_file(pb::NetworkStageFileRequest {
@@ -3248,7 +3331,11 @@ mod tests {
         assert_eq!(read(&reopened, &transfer_id).success, Some(true));
         assert_eq!(read(&reopened, &id).status, "queued");
         assert_eq!(reopened.submit(original.clone()).unwrap().status, "queued");
-        reopened.archive.verify(&file.cid, file.size).unwrap();
+        assert!(!reopened.archive.has_object(&file.cid, file.size));
+        reopened
+            .archive
+            .open_candidate_file(&file.cid, file.size)
+            .unwrap();
         let mut changed = original.clone();
         changed.signature[0] ^= 1;
         let changed = reopened.submit(changed).expect_err("different witness");

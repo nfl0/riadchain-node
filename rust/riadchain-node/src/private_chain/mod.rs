@@ -930,8 +930,8 @@ impl Chain {
         for item in &transactions {
             if let TransactionPayload::File(file) = &item.tx.payload {
                 archive
-                    .verify(&file.cid, file.size)
-                    .map_err(consensus_error)?;
+                    .open_candidate_file(&file.cid, file.size)
+                    .map_err(NodeError::Storage)?;
             }
         }
         let mut block = SignedBlock {

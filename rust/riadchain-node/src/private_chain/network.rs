@@ -1179,9 +1179,33 @@ fn send_control<T: Serialize>(session: &mut Session, message: &T) -> Result<()> 
     Ok(session.write_frame(&bytes, CONTROL_LIMIT)?)
 }
 
+fn peer_protocol_error(message: &'static str) -> NodeError {
+    io::Error::new(io::ErrorKind::InvalidData, message).into()
+}
+
+fn unverified_peer_block(error: NodeError) -> NodeError {
+    match error {
+        NodeError::Consensus(_)
+        | NodeError::Invalid { .. }
+        | NodeError::Signature(_)
+        | NodeError::Encoding(_)
+        | NodeError::Json(_)
+        | NodeError::ContractExecution { .. }
+        | NodeError::Mempool(_) => peer_protocol_error("peer signed block did not validate"),
+        error => error,
+    }
+}
+
+fn local_history_error(error: NodeError) -> NodeError {
+    match error {
+        error @ (NodeError::Storage(_) | NodeError::ResourceExhausted(_)) => error,
+        error => NodeError::Storage(format!("local signed history no longer validates: {error}")),
+    }
+}
+
 fn read_control<T: for<'de> Deserialize<'de>>(session: &mut Session) -> Result<T> {
     let bytes = session.read_frame(CONTROL_LIMIT)?;
-    serde_json::from_slice(&bytes).map_err(consensus_error)
+    serde_json::from_slice(&bytes).map_err(|_| peer_protocol_error("invalid peer control message"))
 }
 
 pub(super) fn lock_history(history: &Mutex<History>) -> Result<MutexGuard<'_, History>> {
@@ -1198,11 +1222,15 @@ fn hash_at(history: &mut History, height: u64) -> Result<Option<Hash>> {
     if height == chain.shell.index {
         return Ok(Some(chain.tip));
     }
-    let Some(block) = history.block(height)? else {
+    let Some(block) = history.block(height).map_err(local_history_error)? else {
         return Ok(None);
     };
     let chain = history.chain();
-    Ok(Some(block.id(&chain.genesis, &chain.pin)?))
+    Ok(Some(
+        block
+            .id(&chain.genesis, &chain.pin)
+            .map_err(local_history_error)?,
+    ))
 }
 
 pub(super) fn serve_shared_session(
@@ -1277,7 +1305,7 @@ pub(super) fn serve_shared_session(
                         }
                         history
                             .encoded_block(after + offset)?
-                            .ok_or_else(|| consensus_error("history block disappeared"))?
+                            .ok_or_else(|| NodeError::Storage("history block disappeared".into()))?
                     };
                     session.write_frame(&bytes, MAX_BLOCK_RECORD_BYTES)?;
                 }
@@ -1388,7 +1416,7 @@ pub(super) fn stage_to_peer(
     let offer = FileOffer::from_original(item)?;
     let original = encode_record(item, STAGED_ORIGINAL_LIMIT)?;
     let mut file = archive
-        .open_verified(&offer.cid, offer.size)
+        .open_candidate_file(&offer.cid, offer.size)
         .map_err(NodeError::Storage)?;
     let mut progress = 0;
     for _ in 0..offer.size.div_ceil(CHUNK_BYTES as u64) {
@@ -1427,7 +1455,7 @@ pub(super) fn stage_to_peer(
             return Ok(false);
         };
         if advanced != received + count as u64 {
-            return Err(consensus_error(
+            return Err(peer_protocol_error(
                 "peer returned an inconsistent FILE stage offset",
             ));
         }
@@ -1445,7 +1473,7 @@ fn stage_progress(session: &mut Session, original: &FileOffer) -> Result<Option<
             Ok(Some(received))
         }
         Reply::Refused => Ok(None),
-        _ => Err(consensus_error(
+        _ => Err(peer_protocol_error(
             "peer returned a different FILE stage identity",
         )),
     }
@@ -1488,7 +1516,7 @@ pub(super) enum SyncOutcome {
 fn finish_sync(mut session: Session) -> Result<()> {
     send_control(&mut session, &Request::Done)?;
     if !matches!(read_control::<Reply>(&mut session)?, Reply::Done) {
-        return Err(consensus_error("peer did not finish the sync session"));
+        return Err(peer_protocol_error("peer did not finish the sync session"));
     }
     session.finish();
     Ok(())
@@ -1504,25 +1532,28 @@ fn remote_hash(session: &mut Session, height: u64) -> Result<Hash> {
         Reply::Changed => {
             Err(io::Error::new(io::ErrorKind::Interrupted, "peer changed branches").into())
         }
-        _ => Err(consensus_error("peer returned an inconsistent prefix hash")),
+        _ => Err(peer_protocol_error(
+            "peer returned an inconsistent prefix hash",
+        )),
     }
 }
 
 fn request_page(session: &mut Session, after: u64, hash: Hash, tip: (u64, Hash)) -> Result<u64> {
     send_control(session, &Request::Blocks { after, hash })?;
     let (height, tip_hash) = tip;
+    let remaining = height
+        .checked_sub(after)
+        .ok_or_else(|| peer_protocol_error("peer history page is behind its cursor"))?;
     match read_control(session)? {
         Reply::Page {
             height: target,
             tip,
             count,
-        } if target == height && tip == tip_hash && count == (height - after).min(BLOCK_PAGE) => {
-            Ok(count)
-        }
+        } if target == height && tip == tip_hash && count == remaining.min(BLOCK_PAGE) => Ok(count),
         Reply::Changed => {
             Err(io::Error::new(io::ErrorKind::Interrupted, "peer changed branches").into())
         }
-        _ => Err(consensus_error(
+        _ => Err(peer_protocol_error(
             "peer returned an inconsistent history page",
         )),
     }
@@ -1540,7 +1571,7 @@ fn recover_fork(
     while split - shared > 1 {
         let mid = shared + (split - shared) / 2;
         let local_hash = hash_at(&mut *lock_history(history)?, mid)?
-            .ok_or_else(|| consensus_error("missing local prefix"))?;
+            .ok_or_else(|| NodeError::Storage("missing local prefix".into()))?;
         if remote_hash(&mut session, mid)? == local_hash {
             shared = mid;
         } else {
@@ -1548,23 +1579,25 @@ fn recover_fork(
         }
     }
     if remote.0 - shared > MAX_RECOVERY_BLOCKS || local.0 - shared > MAX_RECOVERY_BLOCKS {
-        return Err(consensus_error(
-            "conflicting suffix exceeds automatic recovery limit",
+        return Err(peer_protocol_error(
+            "unverified peer suffix exceeds the automatic recovery limit",
         ));
     }
-    let (mut candidate, local_first, local_provisional) = {
+    let (mut candidate, local_first, local_first_id, local_provisional) = {
         let mut history = lock_history(history)?;
-        let prefix = history.prefix(shared)?;
+        let prefix = history.prefix(shared).map_err(local_history_error)?;
         let first = history
-            .block(split)?
-            .ok_or_else(|| consensus_error("missing conflicting local block"))?;
+            .block(split)
+            .map_err(local_history_error)?
+            .ok_or_else(|| NodeError::Storage("missing conflicting local block".into()))?;
         // Validate the first block against precisely the same pre-block state.
-        prefix.validate(&first)?;
+        let local_first_id = prefix.validate(&first).map_err(local_history_error)?.0.tip;
         let mut provisional = first.provisional;
         if provisional {
             for height in (split + 1)..=local.0 {
                 if !history
-                    .block(height)?
+                    .block(height)
+                    .map_err(local_history_error)?
                     .is_some_and(|block| block.provisional)
                 {
                     provisional = false;
@@ -1572,7 +1605,7 @@ fn recover_fork(
                 }
             }
         }
-        (prefix, first, provisional)
+        (prefix, first, local_first_id, provisional)
     };
     let mut blocks = Vec::new();
     let mut size = 0usize;
@@ -1583,38 +1616,50 @@ fn recover_fork(
             let bytes =
                 session.read_frame(MAX_BLOCK_RECORD_BYTES.min(MAX_RECOVERY_BYTES - size))?;
             size += bytes.len();
-            let block = decode_block(&bytes)?;
-            consensus::validate_live_block_clock(block.timestamp, wall_time_ms()?)?;
-            candidate.apply(&block)?;
+            let block = decode_block(&bytes).map_err(unverified_peer_block)?;
+            consensus::validate_live_block_clock(block.timestamp, wall_time_ms()?)
+                .map_err(unverified_peer_block)?;
+            candidate.apply(&block).map_err(unverified_peer_block)?;
+            // The peer's locator guides replay, but only independently
+            // validated signed blocks can establish a divergence.
+            if blocks.is_empty() && candidate.tip == local_first_id {
+                return Err(peer_protocol_error(
+                    "peer did not prove the claimed history divergence",
+                ));
+            }
             remote_provisional &= block.provisional;
             blocks.push(block);
         }
     }
     if candidate.tip != remote.1 {
-        return Err(consensus_error(
+        return Err(peer_protocol_error(
             "peer history does not reach its announced tip",
         ));
     }
-    if !local_provisional && !remote_provisional {
-        lock_history(history)?.record_conflict(shared, local.1, &blocks)?;
-        return Ok(SyncOutcome::ConflictingHistory);
-    }
-    let prefix = lock_history(history)?.prefix(shared)?;
-    let remote_first = blocks
-        .first()
-        .ok_or_else(|| consensus_error("missing conflicting peer block"))?;
-    match fork_preference(
-        &prefix,
-        &local_first,
-        local_provisional,
-        remote_first,
-        remote_provisional,
-    )? {
-        ForkWinner::Local => {
+    let preference = if !local_provisional && !remote_provisional {
+        ForkPreference::Conflict
+    } else {
+        let prefix = lock_history(history)?
+            .prefix(shared)
+            .map_err(local_history_error)?;
+        let remote_first = blocks
+            .first()
+            .ok_or_else(|| peer_protocol_error("missing conflicting peer block"))?;
+        fork_preference(
+            &prefix,
+            &local_first,
+            local_provisional,
+            remote_first,
+            remote_provisional,
+        )
+        .map_err(local_history_error)?
+    };
+    match preference {
+        ForkPreference::Local => {
             finish_sync(session)?;
             Ok(SyncOutcome::PeerRecovering)
         }
-        ForkWinner::Remote => {
+        ForkPreference::Remote => {
             if let Some(stage) = file_stage {
                 stage.copy_confirmed(archive, &candidate.files)?;
             }
@@ -1626,13 +1671,18 @@ fn recover_fork(
                 replaced_tip: local.1,
             })
         }
+        ForkPreference::Conflict => {
+            lock_history(history)?.record_conflict(shared, local.1, &blocks)?;
+            Ok(SyncOutcome::ConflictingHistory)
+        }
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum ForkWinner {
+enum ForkPreference {
     Local,
     Remote,
+    Conflict,
 }
 
 fn fork_preference(
@@ -1641,7 +1691,7 @@ fn fork_preference(
     local_provisional: bool,
     remote: &SignedBlock,
     remote_provisional: bool,
-) -> Result<ForkWinner> {
+) -> Result<ForkPreference> {
     let takeover = prefix
         .shell
         .timestamp_ms
@@ -1661,13 +1711,11 @@ fn fork_preference(
             && block.timestamp >= takeover
     };
     if !prefix.is_provisional() && incumbent(local) && successor(remote, remote_provisional) {
-        Ok(ForkWinner::Local)
+        Ok(ForkPreference::Local)
     } else if !prefix.is_provisional() && incumbent(remote) && successor(local, local_provisional) {
-        Ok(ForkWinner::Remote)
+        Ok(ForkPreference::Remote)
     } else {
-        Err(consensus_error(
-            "peer does not share the local signed history",
-        ))
+        Ok(ForkPreference::Conflict)
     }
 }
 
@@ -1742,7 +1790,7 @@ pub(super) fn sync_shared(
     let contact_started = Instant::now();
     send_control(&mut session, &Request::Tip)?;
     let Reply::Tip { height, hash: tip } = read_control(&mut session)? else {
-        return Err(consensus_error(
+        return Err(peer_protocol_error(
             "peer did not provide its signed history tip",
         ));
     };
@@ -1756,7 +1804,14 @@ pub(super) fn sync_shared(
     } else {
         remote_hash(&mut session, shared_height)?
     };
-    if hash_at(&mut *lock_history(history)?, shared_height)? != Some(peer_hash) {
+    let local_hash = hash_at(&mut *lock_history(history)?, shared_height)?
+        .ok_or_else(|| NodeError::Storage("missing local sync prefix".into()))?;
+    if local_hash != peer_hash {
+        if shared_height == 0 {
+            return Err(peer_protocol_error(
+                "peer tip disagrees with the pinned genesis",
+            ));
+        }
         if live {
             return recover_fork(session, history, archive, file_stage, (height, tip), local);
         }
@@ -1777,7 +1832,7 @@ pub(super) fn sync_shared(
         };
         if after == height {
             if hash != tip {
-                return Err(consensus_error(
+                return Err(peer_protocol_error(
                     "peer history does not reach its announced tip",
                 ));
             }
@@ -1785,18 +1840,36 @@ pub(super) fn sync_shared(
         }
         let count = request_page(&mut session, after, hash, (height, tip))?;
         for _ in 0..count {
-            let block = decode_block(&session.read_frame(MAX_BLOCK_RECORD_BYTES)?)?;
+            let block = decode_block(&session.read_frame(MAX_BLOCK_RECORD_BYTES)?)
+                .map_err(unverified_peer_block)?;
             if live {
-                consensus::validate_live_block_clock(block.timestamp, wall_time_ms()?)?;
+                consensus::validate_live_block_clock(block.timestamp, wall_time_ms()?)
+                    .map_err(unverified_peer_block)?;
             }
             let mut history = lock_history(history)?;
             let chain = history.chain();
-            if block.height == height && block.id(&chain.genesis, &chain.pin)? != tip {
-                return Err(consensus_error(
+            if block.height == height
+                && block
+                    .id(&chain.genesis, &chain.pin)
+                    .map_err(unverified_peer_block)?
+                    != tip
+            {
+                return Err(peer_protocol_error(
                     "peer history does not reach its announced tip",
                 ));
             }
-            history.commit(&block)?;
+            history.commit(&block).map_err(unverified_peer_block)?;
+            // A later peer error must not leave a newly confirmed local FILE
+            // in staging after this signed block was durably accepted.
+            if block
+                .transactions
+                .iter()
+                .any(|item| matches!(item.tx.payload, TransactionPayload::File(_)))
+            {
+                archive
+                    .publish_confirmed_wallet_uploads(&history.chain().files)
+                    .map_err(NodeError::Storage)?;
+            }
         }
     }
 
@@ -1823,6 +1896,12 @@ fn reconcile_file_stage(
     archive: &FileArchive,
     file_stage: Option<&ReceiverStage>,
 ) -> Result<()> {
+    {
+        let history = lock_history(history)?;
+        archive
+            .publish_confirmed_wallet_uploads(&history.chain().files)
+            .map_err(NodeError::Storage)?;
+    }
     if let Some(stage) = file_stage {
         let waiting = stage.original_input()?;
         let (files, ordinary_height, spent_original) = {
@@ -2044,6 +2123,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unverified_blocks_reject_peer_session_but_preserve_storage_errors() {
+        assert!(matches!(
+            unverified_peer_block(NodeError::consensus("invalid signed block")),
+            NodeError::Io(error) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        assert!(matches!(
+            unverified_peer_block(NodeError::Storage("failed sync".into())),
+            NodeError::Storage(_)
+        ));
+        assert!(matches!(
+            unverified_peer_block(NodeError::ResourceExhausted("insufficient memory".into())),
+            NodeError::ResourceExhausted(_)
+        ));
+    }
+
+    #[test]
     fn fork_recovery_requires_a_pre_takeover_incumbent_and_a_wholly_provisional_loser() {
         let directory = tempfile::tempdir().unwrap();
         let first = directory.path().join("first");
@@ -2080,13 +2175,19 @@ mod tests {
         let at_cutoff = incumbent_at(takeover);
         assert_eq!(
             fork_preference(prefix, &earlier, false, &claim, true).unwrap(),
-            ForkWinner::Local
+            ForkPreference::Local
         );
         assert_eq!(
             fork_preference(prefix, &claim, true, &earlier, false).unwrap(),
-            ForkWinner::Remote
+            ForkPreference::Remote
         );
-        assert!(fork_preference(prefix, &at_cutoff, false, &claim, true).is_err());
-        assert!(fork_preference(prefix, &earlier, false, &claim, false).is_err());
+        assert_eq!(
+            fork_preference(prefix, &at_cutoff, false, &claim, true).unwrap(),
+            ForkPreference::Conflict
+        );
+        assert_eq!(
+            fork_preference(prefix, &earlier, false, &claim, false).unwrap(),
+            ForkPreference::Conflict
+        );
     }
 }

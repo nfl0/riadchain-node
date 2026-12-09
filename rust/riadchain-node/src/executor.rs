@@ -2589,9 +2589,8 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
         block_gas_limit: u64,
         rules: ProtocolRules,
     ) -> Result<(Vec<ExecutionReceipt>, u64)> {
-        // Freeze the initially due, gas-fitting IDs before any contract executes.
-        // Payloads are cloned only as their turn arrives. A cancelled selected
-        // call remains a failed precondition, rather than silently disappearing.
+        // Freeze the due, gas-fitting prefix before any contract executes.
+        // Cancellation keeps the original gas reservation and does not refill the prefix.
         let mut due = Vec::new();
         let mut declared_gas = 0_u64;
         for scheduled in state.due_scheduled_calls(block_height)? {
@@ -2608,9 +2607,10 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
 
         let mut receipts = Vec::new();
         for id in due {
-            let scheduled = state.scheduled_calls().get(&id)?.ok_or_else(|| {
-                NodeError::consensus("selected scheduled call was removed before execution")
-            })?;
+            let Some(scheduled) = state.scheduled_calls().get(&id)? else {
+                // An earlier call may have cancelled this schedule in the same block.
+                continue;
+            };
             transition.apply(
                 state,
                 StateEffect::ScheduledCall {

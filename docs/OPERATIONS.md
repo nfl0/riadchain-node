@@ -46,8 +46,11 @@ from your trusted records, not from the backup you are checking.
 
 If a backup refuses a pending proposal, do not remove pending state to force
 it. Resolve the node's pending work through normal operation, stop cleanly and
-try a new backup. If verification fails, keep the affected copy for diagnosis
-and verify another copy; do not overwrite good state with it.
+try a new backup. RPC FILE uploads stay in staging until their CID is active
+in signed history. On restart, the daemon finishes publishing any confirmed
+staged bytes before checking the active archive. If verification fails, keep
+the affected copy for diagnosis and verify another copy; do not overwrite good
+state with it.
 
 ## Prepare for restore before you need it
 

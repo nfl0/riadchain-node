@@ -1599,7 +1599,8 @@ message NetworkEventPageRequest {
   uint64 from_height = 5;
   uint32 offset = 6;
   uint32 limit = 7;
-  // Replay is opt-in. Ordinary requests never reconstruct uncached events.
+  // Replay is opt-in. Each historical window is limited to one checkpoint interval
+  // and the server applies a replay deadline. Ordinary reads use the event cache.
   bool historical = 8;
   // Exclusive upper block height for an older window on the same signed anchor.
   optional uint64 before_height = 9;

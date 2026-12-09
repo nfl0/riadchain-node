@@ -104,7 +104,7 @@ impl SignedProposal<'_> {
             for transaction in &block.transactions {
                 if let TransactionPayload::File(file) = &transaction.tx.payload {
                     archive
-                        .verify(&file.cid, file.size)
+                        .open_candidate_file(&file.cid, file.size)
                         .map_err(NodeError::Storage)?;
                 }
             }
@@ -421,6 +421,7 @@ fn try_produce(
         chain.propose(now, account.clone(), items, archive, signer)?
     };
     proposal.record_and_commit(&mut history, &block)?;
+    reconcile_wallet_uploads(archive, &history, inbox, file_confirmation)?;
     if !provisional && provisional_tip {
         reconcile_inbox(inbox, &history)?;
         if let Some(file) = file_confirmation {
@@ -540,6 +541,27 @@ fn reconcile_inbox(inbox: &Inbox<'_>, history: &History) -> Result<()> {
         inbox.clear()?;
     }
     Ok(())
+}
+
+fn reconcile_wallet_uploads(
+    archive: &FileArchive,
+    history: &History,
+    inbox: &Inbox<'_>,
+    file_confirmation: Option<&FileConfirmation<'_>>,
+) -> Result<()> {
+    let wallet_inbox = file_confirmation.map_or(inbox, |file| &file.inbox);
+    let pending = wallet_inbox.pending()?;
+    let pending_cid = if let Some(Pending::Wallet(item)) = &pending
+        && let TransactionPayload::File(file) = &item.tx.payload
+        && !wallet_inbox.was_rejected(&item.original_id())?
+    {
+        Some(file.cid.as_str())
+    } else {
+        None
+    };
+    archive
+        .reconcile_wallet_uploads(&history.chain().files, pending_cid)
+        .map_err(NodeError::Storage)
 }
 
 struct Peer {
@@ -818,6 +840,14 @@ fn run_peers_inner(
     let proposal = SignedProposal { directory };
     let inbox = Inbox::new(directory);
     let mut conflicted = history.has_conflict();
+    archive
+        .discard_incomplete_wallet_uploads()
+        .map_err(NodeError::Storage)?;
+    // A crash after committing a FILE must finish archive publication before
+    // recovery checks availability or accepts another upload.
+    archive
+        .publish_confirmed_wallet_uploads(&history.chain().files)
+        .map_err(NodeError::Storage)?;
     if let Some(stage) = &file_stage {
         stage.recover_confirmed(&archive, &history.chain().files)?;
     }
@@ -828,6 +858,7 @@ fn run_peers_inner(
         if let Some(file) = &file_confirmation {
             reconcile_inbox(&file.inbox, &history)?;
         }
+        reconcile_wallet_uploads(&archive, &history, &inbox, file_confirmation.as_ref())?;
     }
     if standalone {
         config.check_standalone(directory, history.chain())?;
@@ -929,7 +960,7 @@ fn run_peers_inner(
                 if !conflict_reported {
                     let mut status = runtime_report(&mut *lock_history(&history)?, &archive)?;
                     status["reason"] =
-                        "ordinary signed histories conflict; production is frozen".into();
+                        "validated signed histories conflict; production is frozen".into();
                     emit("conflict", status)?;
                     conflict_reported = true;
                 }
@@ -953,13 +984,11 @@ fn run_peers_inner(
                     true,
                 ) {
                     Ok(contact) => Some(contact),
-                    Err(error @ NodeError::Consensus(_)) => {
-                        let mut status = runtime_report(&mut *lock_history(&history)?, &archive)?;
-                        status["reason"] = Value::String(error.to_string());
-                        emit("conflict", status)?;
+                    // A validated conflict is an explicit sync outcome. Peer
+                    // protocol failures do not assert a history conflict.
+                    Err(error @ (NodeError::Consensus(_) | NodeError::Storage(_))) => {
                         return Err(error);
                     }
-                    Err(error @ NodeError::Storage(_)) => return Err(error),
                     Err(error) => {
                         if last_error_log.is_none_or(|last| last.elapsed() >= ERROR_LOG_INTERVAL) {
                             eprintln!("private peer synchronization failed: {error}");
@@ -1178,10 +1207,17 @@ mod tests {
         assert_eq!(history.chain().shell.index, 0);
         assert_eq!(fs::read(proposal.path()).unwrap(), original);
 
-        archive.stage(&file.cid, contents).unwrap();
+        let mut staged = archive.open_wallet_upload().unwrap();
+        staged.write_all(contents).unwrap();
+        archive
+            .retain_wallet_upload(&file.cid, file.size, staged)
+            .unwrap();
         proposal
             .recover(&mut history, &archive, &config.account)
             .unwrap();
+        assert!(!archive.has_object(&file.cid, file.size));
+        reconcile_wallet_uploads(&archive, &history, &Inbox::new(&first), None).unwrap();
+        archive.verify(&file.cid, file.size).unwrap();
         assert_eq!(
             history.encoded_block(1).unwrap().as_deref(),
             Some(original.as_slice())

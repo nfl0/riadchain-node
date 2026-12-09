@@ -186,7 +186,7 @@ fn oversized_due_head_does_not_allow_a_later_small_call_to_pass() {
 }
 
 #[test]
-fn cancelling_an_initially_selected_call_preserves_failure_and_atomic_rollback() {
+fn same_block_cancellation_keeps_the_original_gas_prefix() {
     let source =
         r#": main "method" msg@ "cancel" = if "id" msg@ cancel-schedule! else true then ;"#;
     let (mut state, owner, contract) = fixture(source);
@@ -200,7 +200,7 @@ fn cancelling_an_initially_selected_call_preserves_failure_and_atomic_rollback()
         "run",
         serde_json::Value::Null,
     );
-    schedule(
+    let cancel = schedule(
         &mut state,
         &owner,
         &contract,
@@ -210,26 +210,54 @@ fn cancelling_an_initially_selected_call_preserves_failure_and_atomic_rollback()
         "cancel",
         serde_json::json!({ "id": target.to_string() }),
     );
-    let base = state.clone();
-    let root = state.state_hash().unwrap();
-    let executor = TransactionExecutor::new(NonEmptySignatureVerifier);
-    let error = StateTransition::default()
-        .execute_atomically_with_rollback(&mut state, |state, transition| {
-            executor.execute_due_scheduled_calls(
-                state,
-                transition,
-                1,
-                100,
-                100_000,
-                ProtocolRules::V1,
-            )
-        })
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("removed before execution"),
-        "{error}"
+    let selected = schedule(
+        &mut state,
+        &owner,
+        &contract,
+        3,
+        1,
+        50_000,
+        "run",
+        serde_json::Value::Null,
     );
+    let deferred = schedule(
+        &mut state,
+        &owner,
+        &contract,
+        4,
+        1,
+        50_000,
+        "run",
+        serde_json::Value::Null,
+    );
+    let base = state.clone();
+    let executor = TransactionExecutor::new(NonEmptySignatureVerifier);
+    let run_due = |state: &mut ChainState, transition: &mut StateTransition| {
+        executor.execute_due_scheduled_calls(state, transition, 1, 100, 150_000, ProtocolRules::V1)
+    };
+    let preview = StateTransition::default()
+        .preview(&mut state, run_due)
+        .unwrap();
     assert_eq!(state, base);
-    assert_eq!(state.state_hash().unwrap(), root);
+    let (receipts, gas) = StateTransition::default()
+        .execute_atomically_with_rollback(&mut state, run_due)
+        .unwrap();
+    assert_eq!(gas, 150_000);
+    assert_eq!(receipts.len(), 2);
+    for (receipt, id) in receipts.iter().zip([cancel, selected]) {
+        assert!(receipt.success);
+        assert_eq!(
+            receipt.tx_id.to_string(),
+            keccak256_hex(format!("riadchain-scheduled-execution-v1:{id}:1").as_bytes())
+        );
+        assert!(!state.scheduled_calls().contains_key(&id).unwrap());
+    }
+    assert!(receipts[0].events.iter().any(|event| {
+        event.event_name == "ScheduledCallCancelled"
+            && event.data["scheduleId"] == target.to_string()
+    }));
+    assert_eq!(preview, (receipts, gas));
+    assert!(!state.scheduled_calls().contains_key(&target).unwrap());
+    assert!(state.scheduled_calls().contains_key(&deferred).unwrap());
     state.validate_derived_views().unwrap();
 }

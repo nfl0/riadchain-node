@@ -9,11 +9,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::ops::Bound::{Excluded, Unbounded};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 type Result<T> = std::result::Result<T, String>;
+
+const WALLET_INCOMING: &str = ".wallet-incoming";
+const WALLET_PENDING: &str = ".wallet-pending";
+const WALLET_UPLOAD_PREFIX: &str = "upload-";
+const WALLET_UPLOAD_RANDOM_LEN: usize = 12;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct FileLedger {
@@ -319,7 +324,11 @@ impl FileArchive {
     }
 
     fn verified_object(&self, cid: &str, size: u64) -> Result<(File, FileStamp)> {
-        let mut file = self.open_object(cid, size)?;
+        let file = self.open_object(cid, size)?;
+        self.check_open_object(file, cid, size)
+    }
+
+    fn check_open_object(&self, mut file: File, cid: &str, size: u64) -> Result<(File, FileStamp)> {
         let mut verified = self
             .verified
             .lock()
@@ -346,9 +355,170 @@ impl FileArchive {
         Ok(())
     }
 
-    pub(super) fn incoming_file(&self) -> Result<File> {
-        create_dir_all_durable(&self.directory).map_err(|error| error.to_string())?;
-        tempfile::tempfile_in(&self.directory).map_err(io_error)
+    pub(super) fn open_wallet_upload(&self) -> Result<tempfile::NamedTempFile> {
+        let directory = self.create_wallet_directory(WALLET_INCOMING)?;
+        tempfile::Builder::new()
+            .prefix(WALLET_UPLOAD_PREFIX)
+            .rand_bytes(WALLET_UPLOAD_RANDOM_LEN)
+            .tempfile_in(directory)
+            .map_err(io_error)
+    }
+
+    /// Persist the bytes for one admitted wallet original outside the archive.
+    /// The caller serializes this with pending inbox and canonical state changes.
+    pub(super) fn retain_wallet_upload(
+        &self,
+        cid: &str,
+        size: u64,
+        mut upload: tempfile::NamedTempFile,
+    ) -> Result<()> {
+        validate_object(cid, size)?;
+        let incoming = self.directory.join(WALLET_INCOMING);
+        if !wallet_directory_exists(&incoming)?
+            || upload.path().parent() != Some(incoming.canonicalize().map_err(io_error)?.as_path())
+        {
+            return Err("FILE upload is outside wallet staging".into());
+        }
+        if let Some(existing) = self.pending_wallet_cid()? {
+            if existing != cid {
+                return Err("another wallet FILE is already pending".into());
+            }
+            return self.open_candidate_file(cid, size).map(|_| ());
+        }
+        let pending = self.create_wallet_directory(WALLET_PENDING)?;
+        let file = upload.as_file_mut();
+        file.rewind().map_err(io_error)?;
+        verify_file(file, cid, size)?;
+        file.sync_all().map_err(io_error)?;
+        upload
+            .persist_noclobber(pending.join(cid))
+            .map_err(|error| io_error(error.error))?;
+        sync_directory(&pending)?;
+        sync_directory(&incoming)
+    }
+
+    /// Only a validated candidate or peer transfer may use pending bytes.
+    /// Regular download and backup reads use the committed archive.
+    pub(super) fn open_candidate_file(&self, cid: &str, size: u64) -> Result<File> {
+        validate_object(cid, size)?;
+        match self.directory.join(cid).symlink_metadata() {
+            Ok(_) => self.open_verified(cid, size),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let pending = self.directory.join(WALLET_PENDING);
+                if !wallet_directory_exists(&pending)? {
+                    return Err(io_error(error));
+                }
+                let file = open_sized_object(&pending.join(cid), size)?;
+                self.check_open_object(file, cid, size)
+                    .map(|(file, _)| file)
+            }
+            Err(error) => Err(io_error(error)),
+        }
+    }
+
+    /// Publish an upload after its CID becomes active in canonical history.
+    /// Peer sync can publish bytes without changing the local pending inbox.
+    pub(super) fn publish_confirmed_wallet_uploads(&self, files: &FileLedger) -> Result<()> {
+        self.finish_wallet_upload(files, |_| true)
+    }
+
+    pub(super) fn reconcile_wallet_uploads(
+        &self,
+        files: &FileLedger,
+        pending_cid: Option<&str>,
+    ) -> Result<()> {
+        self.finish_wallet_upload(files, |cid| pending_cid == Some(cid))
+    }
+
+    /// Retire abandoned upload tempfiles before any wallet clients can run.
+    pub(super) fn discard_incomplete_wallet_uploads(&self) -> Result<()> {
+        let incoming = self.directory.join(WALLET_INCOMING);
+        if !wallet_directory_exists(&incoming)? {
+            return Ok(());
+        }
+        let mut changed = false;
+        for entry in fs::read_dir(&incoming).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            if entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix(WALLET_UPLOAD_PREFIX)
+                    .is_some_and(|suffix| {
+                        suffix.len() == WALLET_UPLOAD_RANDOM_LEN
+                            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    })
+            }) && entry.file_type().map_err(io_error)?.is_file()
+            {
+                fs::remove_file(entry.path()).map_err(io_error)?;
+                changed = true;
+            }
+        }
+        if changed {
+            sync_directory(&incoming)?;
+        }
+        Ok(())
+    }
+
+    fn pending_wallet_cid(&self) -> Result<Option<String>> {
+        let pending = self.directory.join(WALLET_PENDING);
+        if !wallet_directory_exists(&pending)? {
+            return Ok(None);
+        }
+        let mut entries = fs::read_dir(&pending).map_err(io_error)?;
+        let Some(entry) = entries.next().transpose().map_err(io_error)? else {
+            return Ok(None);
+        };
+        if entries.next().is_some() || !entry.file_type().map_err(io_error)?.is_file() {
+            return Err("expected one regular pending wallet FILE".into());
+        }
+        let cid = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid pending wallet FILE name")?;
+        validate_cid(&cid).map_err(|error| error.to_string())?;
+        Ok(Some(cid))
+    }
+
+    fn finish_wallet_upload(
+        &self,
+        files: &FileLedger,
+        retain_unconfirmed: impl FnOnce(&str) -> bool,
+    ) -> Result<()> {
+        let Some(cid) = self.pending_wallet_cid()? else {
+            return Ok(());
+        };
+        let pending = self.directory.join(WALLET_PENDING);
+        let staged = pending.join(&cid);
+        if let Some(size) = files.active_size(&cid) {
+            let file = self.open_candidate_file(&cid, size)?;
+            file.sync_all().map_err(io_error)?;
+            match fs::hard_link(&staged, self.directory.join(&cid)) {
+                Ok(()) => sync_directory(&self.directory)?,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    self.verify_durable(&cid, size)?;
+                }
+                Err(error) => return Err(io_error(error)),
+            }
+        } else if retain_unconfirmed(&cid) {
+            return Ok(());
+        }
+        fs::remove_file(&staged).map_err(io_error)?;
+        sync_directory(&pending)
+    }
+
+    fn create_wallet_directory(&self, name: &str) -> Result<PathBuf> {
+        let directory = self.directory.join(name);
+        if !wallet_directory_exists(&directory)? {
+            create_dir_all_durable(&self.directory).map_err(|error| error.to_string())?;
+            match fs::DirBuilder::new().mode(0o700).create(&directory) {
+                Ok(()) => sync_directory(&self.directory)?,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    if !wallet_directory_exists(&directory)? {
+                        return Err(io_error(error));
+                    }
+                }
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        directory.canonicalize().map_err(io_error)
     }
 
     pub(super) fn has_object(&self, cid: &str, size: u64) -> bool {
@@ -357,11 +527,7 @@ impl FileArchive {
 
     fn open_object(&self, cid: &str, size: u64) -> Result<File> {
         validate_object(cid, size)?;
-        let file = open_regular(&self.directory.join(cid))?;
-        if file.metadata().map_err(io_error)?.len() != size {
-            return Err("FILE archive object size does not match its upload".into());
-        }
-        Ok(file)
+        open_sized_object(&self.directory.join(cid), size)
     }
 
     /// Reclaim only after durable state publication, while serialized with FILE
@@ -423,6 +589,22 @@ impl VerifiedObjects {
     }
 }
 
+fn wallet_directory_exists(path: &Path) -> Result<bool> {
+    let archive = path.parent().ok_or("missing FILE archive directory")?;
+    match archive.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err("expected a real FILE archive directory".into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io_error(error)),
+    }
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() && metadata.mode() & 0o077 == 0 => Ok(true),
+        Ok(_) => Err("expected a private wallet FILE staging directory".into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
 fn open_regular(path: &Path) -> Result<File> {
     let file = File::from(
         open(
@@ -434,6 +616,14 @@ fn open_regular(path: &Path) -> Result<File> {
     );
     if !file.metadata().map_err(io_error)?.is_file() {
         return Err("expected a regular FILE object".into());
+    }
+    Ok(file)
+}
+
+fn open_sized_object(path: &Path, size: u64) -> Result<File> {
+    let file = open_regular(path)?;
+    if file.metadata().map_err(io_error)?.len() != size {
+        return Err("FILE object size does not match its upload".into());
     }
     Ok(file)
 }
@@ -469,12 +659,70 @@ fn io_error(error: std::io::Error) -> String {
 mod tests {
     use super::*;
     use crate::unixfs::describe_bytes;
+    use std::io::Write;
 
     const FIRST: [u8; 32] = [1; 32];
     const SECOND: [u8; 32] = [2; 32];
     const THIRD: [u8; 32] = [3; 32];
     const ALICE: [u8; 32] = [4; 32];
     const BOB: [u8; 32] = [5; 32];
+
+    #[test]
+    fn pending_wallet_bytes_survive_reopen_and_follow_the_canonical_ledger() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("archive");
+        let archive = FileArchive::new(directory.clone());
+        let bytes = b"Accepted wallet upload";
+        let object = describe_bytes(bytes).unwrap();
+        let (cid, size) = (object.cid.as_str(), object.size);
+
+        let mut upload = archive.open_wallet_upload().unwrap();
+        upload.write_all(bytes).unwrap();
+        archive.retain_wallet_upload(cid, size, upload).unwrap();
+        assert!(archive.verify(cid, size).is_err());
+        assert!(archive.open_candidate_file(cid, size).is_ok());
+        assert!(archive.open_candidate_file(cid, size + 1).is_err());
+
+        let archive = FileArchive::new(directory);
+        let mut ledger = FileLedger::default();
+        archive
+            .reconcile_wallet_uploads(&ledger, Some(cid))
+            .unwrap();
+        assert!(archive.open_candidate_file(cid, size).is_ok());
+        assert!(!archive.has_object(cid, size));
+
+        ledger.upload(&FIRST, &ALICE, cid, size).unwrap();
+        archive.publish_confirmed_wallet_uploads(&ledger).unwrap();
+        assert_eq!(archive.read(&ledger, cid).unwrap(), bytes);
+        assert_eq!(archive.pending_wallet_cid().unwrap(), None);
+
+        let other = b"Abandoned wallet upload";
+        let abandoned = describe_bytes(other).unwrap();
+        let mut upload = archive.open_wallet_upload().unwrap();
+        upload.write_all(other).unwrap();
+        archive
+            .retain_wallet_upload(&abandoned.cid, abandoned.size, upload)
+            .unwrap();
+        archive.reconcile_wallet_uploads(&ledger, None).unwrap();
+        assert_eq!(archive.pending_wallet_cid().unwrap(), None);
+        assert!(!archive.has_object(&abandoned.cid, abandoned.size));
+        assert_eq!(archive.read(&ledger, cid).unwrap(), bytes);
+    }
+
+    #[test]
+    fn wallet_startup_discards_only_abandoned_upload_tempfiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = FileArchive::new(temp.path().join("archive"));
+        let (mut upload, path) = archive.open_wallet_upload().unwrap().keep().unwrap();
+        upload.write_all(b"Interrupted transfer").unwrap();
+        drop(upload);
+        let other = path.with_file_name("keep");
+        fs::write(&other, b"Separate file").unwrap();
+
+        archive.discard_incomplete_wallet_uploads().unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"Separate file");
+    }
 
     #[test]
     fn retiring_a_file_requires_its_owner_and_preserves_shared_bytes() {
