@@ -21,6 +21,7 @@ pub mod canonical;
 pub(crate) mod confirmed_transactions;
 /// Consensus rule helpers shared by production and tests.
 pub mod consensus;
+mod contract_read;
 /// Cryptographic signature verification.
 pub mod crypto;
 /// Error and result types.
@@ -44,7 +45,6 @@ pub mod protocol;
 pub mod protocol_version;
 
 /// Private succession runtime for ML-DSA-65 networks.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod private_chain;
 /// Disposable native query indexes with bounded SQLite page caches.
 #[cfg(not(target_arch = "wasm32"))]

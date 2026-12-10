@@ -21,6 +21,7 @@ const EMPTY_DOMAIN: &[u8] = b"riadchain/pq-state/v1/empty\0";
 /// A state set that cannot be committed unambiguously.
 pub enum StateTreeError {
     /// A complete rebuild contains a repeated namespace and key.
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     #[error("duplicate state record")]
     DuplicateRecord,
     /// Two different namespace/key pairs have the same SHA-384 path.
@@ -179,6 +180,7 @@ impl Node {
 
 /// Recompute the root from a complete set of canonical records in any order.
 /// This bulk implementation does not use the incremental tree's update path.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub fn rebuild_root<'a>(
     records: impl IntoIterator<Item = (&'a [u8], &'a [u8], &'a [u8])>,
 ) -> Result<Digest, StateTreeError> {
@@ -202,6 +204,7 @@ pub fn rebuild_root<'a>(
     Ok(rebuild_sorted(&leaves))
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn rebuild_sorted(leaves: &[(Digest, Digest, &[u8], &[u8])]) -> Digest {
     match leaves {
         [] => empty_root(),

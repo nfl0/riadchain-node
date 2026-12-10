@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "private_chain/execution.rs"]
 mod pq_execution;
 

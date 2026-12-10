@@ -679,6 +679,9 @@ pub enum OperatorCommand {
         /// Allow the first node to start alone until it enables its reserved peer.
         #[arg(long)]
         standalone: bool,
+        /// Sign a disposable network with the accelerated regtest cadence.
+        #[arg(long, conflicts_with_all = ["hosted_genesis_config", "succession_seconds", "file_min_peer_acks_for_mining"])]
+        regtest: bool,
         /// Require one durable peer copy before confirming FILE uploads on a two-node network.
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=1))]
         file_min_peer_acks_for_mining: u64,
@@ -781,6 +784,7 @@ impl OperatorCommand {
                 nodes,
                 succession_seconds,
                 standalone,
+                regtest,
                 file_min_peer_acks_for_mining,
                 hosted_genesis_config,
                 wallet,
@@ -818,6 +822,14 @@ impl OperatorCommand {
                         )
                     })?;
                     network::init_hosted_network(&nodes, &wallets, &node_funding, hosted)?
+                } else if regtest {
+                    network::init_regtest_network(
+                        &nodes,
+                        &wallets,
+                        min_stake.unwrap_or(network::DEFAULT_MIN_STAKE),
+                        &node_funding,
+                        standalone,
+                    )?
                 } else {
                     let timeout = succession_seconds.checked_mul(1_000).ok_or_else(|| {
                         NodeError::invalid("succession_seconds", "timeout overflow")

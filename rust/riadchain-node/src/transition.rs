@@ -161,7 +161,6 @@ pub(crate) struct StateTransition {
 }
 
 impl StateTransition {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pq_effects(&self) -> &[StateEffect] {
         &self.effects
     }

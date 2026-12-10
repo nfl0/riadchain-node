@@ -58,7 +58,6 @@ impl From<crate::NodeError> for RpcError {
             | NodeError::Json(_) => Self::internal(error),
             #[cfg(not(target_arch = "wasm32"))]
             NodeError::QueryIndex(_) => Self::internal(error),
-            #[cfg(not(target_arch = "wasm32"))]
             NodeError::ResourceExhausted(_) => Self::unavailable(error),
         }
     }

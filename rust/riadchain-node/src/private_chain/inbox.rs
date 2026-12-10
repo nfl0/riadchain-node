@@ -34,13 +34,7 @@ pub(super) struct Request {
     pub(super) operation: Operation,
 }
 
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields, rename_all = "snake_case", tag = "type")]
-pub(super) enum Operation {
-    Transfer { recipient: Address, amount: Amount },
-    RotateKey { new_public_key: Vec<u8> },
-    Upload { cid: String, size: u64 },
-}
+pub(super) use super::wallet::Operation;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

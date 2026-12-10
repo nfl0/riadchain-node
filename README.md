@@ -50,6 +50,10 @@ umask 077
 target/release/riadchain-cli init /absolute/path/node-a /absolute/path/reserved-node-b --standalone
 ```
 
+For disposable local tests, add `--regtest` to a fresh standalone setup to
+authenticate the 100 ms block interval in genesis. Ordinary private networks
+use the ten-second interval. A running chain keeps its genesis mode.
+
 Copy `packaging/node.toml` to a private directory **outside this checkout**.
 Set `data_dir` to the first prepared directory and `network.genesis` to the full
 96-character hex pin returned by `init`. Leave `peers = []` for the standalone

@@ -1,5 +1,5 @@
 //! Stable, replay-derived account authority for the private ML-DSA chain.
-use super::{AccountId, Chain, Result, consensus_error, network, signed_error};
+use super::{AccountId, Chain, Result, consensus_error, signed_error, wallet_address};
 use crate::transaction::{ContractPayload, Transaction, TransactionPayload};
 use crate::types::{
     Address, PQ_ACCOUNT_AUTH_SYSTEM_CONTRACT_ADDRESS, PQ_PRODUCTION_SIGNER_SYSTEM_CONTRACT_ADDRESS,
@@ -54,7 +54,7 @@ impl Chain {
         let authorized = if let Some(auth) = self.account_authority(address) {
             auth.key_epoch == witness.key_epoch && auth.public_key == witness.public_key
         } else {
-            witness.key_epoch == 0 && network::wallet_address(&witness.public_key)? == *address
+            witness.key_epoch == 0 && wallet_address(&witness.public_key)? == *address
         };
         if !authorized {
             return Err(signed_error(
@@ -192,7 +192,7 @@ pub(super) fn operational_signer_change<'a>(
         let valid = if let Some(auth) = known_authority {
             auth.public_key == key
         } else {
-            network::wallet_address(&key)? == signer
+            wallet_address(&key)? == signer
         };
         if !valid {
             return Err(consensus_error(
@@ -225,9 +225,10 @@ pub(super) fn operational_signer_change<'a>(
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::private_chain::network;
     use crate::private_chain::{
         FileArchive, SignedBlock, SignedTx, SigningKey, demo::fixture, engine_tx, inbox::Operation,
         signatures::Suite,
@@ -292,7 +293,7 @@ mod tests {
         let archive = FileArchive::new(dir.path().to_path_buf());
         let original = SigningKey::generate(Suite::MlDsa65).unwrap();
         let replacement = SigningKey::generate(Suite::MlDsa65).unwrap();
-        let account = network::wallet_address(original.public_key()).unwrap();
+        let account = wallet_address(original.public_key()).unwrap();
         let payment = signed(
             &chain,
             transfer(&chain, &alice, &account, 20),
@@ -441,7 +442,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = FileArchive::new(dir.path().to_path_buf());
         let device = SigningKey::generate(Suite::MlDsa65).unwrap();
-        let delegate = network::wallet_address(device.public_key()).unwrap();
+        let delegate = wallet_address(device.public_key()).unwrap();
         let code = ": main 42 \"device\" store-storage ;";
         let contract =
             crate::executor::derive_contract_deployment_address(&alice, code, "device", false)
@@ -560,7 +561,7 @@ mod tests {
     fn funded_spending_only_genesis_account_needs_explicit_production_authority() {
         let (mut genesis, producer_key, _, producer, _) = fixture(Suite::MlDsa65).unwrap();
         let owner_key = SigningKey::generate(Suite::MlDsa65).unwrap();
-        let owner = network::wallet_address(owner_key.public_key()).unwrap();
+        let owner = wallet_address(owner_key.public_key()).unwrap();
         genesis.participants.insert(
             owner.clone(),
             super::super::Participant {
@@ -579,7 +580,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = FileArchive::new(dir.path().to_path_buf());
         let operational_key = SigningKey::generate(Suite::MlDsa65).unwrap();
-        let operational = network::wallet_address(operational_key.public_key()).unwrap();
+        let operational = wallet_address(operational_key.public_key()).unwrap();
         assert!(!chain.production_allowed(&owner).unwrap());
         assert!(
             !chain

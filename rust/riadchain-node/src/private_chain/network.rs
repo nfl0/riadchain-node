@@ -5,10 +5,16 @@ use super::history::{History, MAX_BLOCK_RECORD_BYTES, decode_block, decode_recor
 use super::inbox::{self, Operation};
 use super::peer::{Identity, Session, Transport};
 use super::recent_receipts::ReceiptCacheLimits;
+use super::wallet::spend_body;
+pub(super) use super::wallet::{
+    unsigned_contract, unsigned_delegated, unsigned_key_rotation, unsigned_operation,
+    unsigned_retirement,
+};
+pub(super) use super::wallet_address;
 use super::*;
 use crate::protocol::HARD_MAX_FILE_BYTES;
 use crate::storage_io::{path_entry_exists, read_regular_file_bounded};
-use crate::transaction::{ContractPayload, FilePayload};
+use crate::transaction::FilePayload;
 use crate::unixfs::validate_cid;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -391,6 +397,33 @@ pub(super) fn init_wallet_network(
     )
 }
 
+pub(super) fn init_regtest_network(
+    directories: &[&Path],
+    wallets: &[(Address, Vec<u8>, Amount)],
+    min_stake: Amount,
+    node_funding: &[Amount],
+    standalone: bool,
+) -> Result<(Hash, Vec<Address>, ChainId)> {
+    let chain_id = ChainId::parse(format!(
+        "riadchain-regtest-{}",
+        hex::encode(&new_seed()?[..12])
+    ))?;
+    let params = ProtocolParams {
+        max_file_bytes: HARD_MAX_FILE_BYTES,
+        min_stake_satoshis: min_stake,
+        ..ProtocolParams::regtest()
+    };
+    init_wallet_network_inner(
+        directories,
+        wallets,
+        node_funding,
+        standalone,
+        chain_id,
+        wall_time_ms()?,
+        params,
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct HostedGenesisConfig {
@@ -617,13 +650,6 @@ pub(super) fn reject_manual_file_ack_append(chain: &Chain) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-pub(super) fn wallet_address(key: &[u8]) -> Result<Address> {
-    if key.len() != SUITE.public_key_len() {
-        return Err(signed_error("expected a raw ML-DSA-65 public key"));
-    }
-    crate::types::pq_account_address(key)
 }
 
 pub(super) fn report(chain: &Chain, archive: &FileArchive) -> serde_json::Value {
@@ -877,257 +903,6 @@ fn spend_to(
         witnesses: BTreeMap::new(),
     }
     .sign_owner(chain, owner, key)
-}
-
-pub(super) const RPC_EXPIRY_BLOCKS: u64 = 12;
-const RPC_FILE_EXPIRY_BLOCKS: u64 = 120;
-
-pub(super) fn wallet_validity(payload: &TransactionPayload) -> u64 {
-    if matches!(payload, TransactionPayload::File(_)) {
-        RPC_FILE_EXPIRY_BLOCKS
-    } else {
-        RPC_EXPIRY_BLOCKS
-    }
-}
-
-pub(super) fn unsigned_operation(
-    chain: &Chain,
-    account: &Address,
-    operation: &Operation,
-) -> Result<(Transaction, Amount)> {
-    require_pq_account(account)?;
-    match operation {
-        Operation::Transfer { recipient, amount } => {
-            if recipient == account || !recipient.is_pq_account() || amount.is_zero() {
-                return Err(NodeError::invalid(
-                    "recipient",
-                    "expected a different post-quantum account and a positive amount",
-                ));
-            }
-            spend_body(
-                chain,
-                account,
-                TransactionPayload::Transfer,
-                Some((recipient, *amount)),
-                None,
-                RPC_EXPIRY_BLOCKS,
-            )
-        }
-        Operation::RotateKey { new_public_key } => {
-            unsigned_key_rotation(chain, account, new_public_key)
-        }
-        Operation::Upload { cid, size } => {
-            validate_cid(cid)?;
-            if *size == 0 || *size > chain.genesis.params.max_file_bytes {
-                return Err(NodeError::invalid(
-                    "file",
-                    "size exceeds the signed network limit",
-                ));
-            }
-            spend_body(
-                chain,
-                account,
-                TransactionPayload::File(FilePayload {
-                    cid: cid.clone(),
-                    size: *size,
-                    storage: "helia".into(),
-                    filename: None,
-                    mime_type: None,
-                    authorization: None,
-                }),
-                None,
-                None,
-                RPC_FILE_EXPIRY_BLOCKS,
-            )
-        }
-    }
-}
-
-fn require_pq_account(owner: &Address) -> Result<()> {
-    if !owner.is_pq_account() {
-        return Err(signed_error(
-            "expected a fresh post-quantum account address",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn unsigned_key_rotation(
-    chain: &Chain,
-    owner: &Address,
-    new_public_key: &[u8],
-) -> Result<(Transaction, Amount)> {
-    require_pq_account(owner)?;
-    wallet_address(new_public_key)?;
-    let epoch = match chain.account_authority(owner) {
-        Some(auth) if auth.key_epoch == u64::MAX || auth.public_key == new_public_key => {
-            return Err(signed_error(
-                "replacement key must differ and its epoch must be available",
-            ));
-        }
-        Some(auth) => auth.key_epoch,
-        None => 0,
-    };
-    unsigned_contract(
-        chain,
-        owner,
-        crate::transaction::ContractPayload::Call {
-            contract_address: Address::parse(
-                crate::types::PQ_ACCOUNT_AUTH_SYSTEM_CONTRACT_ADDRESS,
-            )?,
-            method: "rotate".into(),
-            data: serde_json::json!({"expected_epoch": epoch.to_string(), "new_public_key": hex::encode(new_public_key)}),
-            value_satoshis: Amount::ZERO,
-            token_spend: None,
-            authorization: None,
-        },
-        10_000,
-    )
-}
-
-pub(super) fn unsigned_contract(
-    chain: &Chain,
-    owner: &Address,
-    contract: crate::transaction::ContractPayload,
-    gas: u64,
-) -> Result<(Transaction, Amount)> {
-    require_pq_account(owner)?;
-    spend_body(
-        chain,
-        owner,
-        TransactionPayload::Contract(contract),
-        None,
-        Some(gas),
-        RPC_EXPIRY_BLOCKS,
-    )
-}
-
-pub(super) fn unsigned_retirement(
-    chain: &Chain,
-    owner: &Address,
-    upload: &TransactionId,
-) -> Result<(Transaction, Amount)> {
-    require_pq_account(owner)?;
-    let account = super::stable_account_id(owner)?;
-    chain
-        .files
-        .check_retirement(upload.as_bytes(), &account)
-        .map_err(|reason| NodeError::invalid("upload_id", reason))?;
-    spend_body(
-        chain,
-        owner,
-        TransactionPayload::Transfer,
-        None,
-        None,
-        RPC_EXPIRY_BLOCKS,
-    )
-}
-
-pub(super) fn capability_escrow(payload: &TransactionPayload) -> Amount {
-    match payload {
-        TransactionPayload::Contract(ContractPayload::GrantCapability {
-            fee_budget_satoshis,
-            ..
-        }) => *fee_budget_satoshis,
-        TransactionPayload::Contract(ContractPayload::TopUpCapability {
-            amount_satoshis, ..
-        }) => *amount_satoshis,
-        _ => Amount::ZERO,
-    }
-}
-
-pub(super) fn unsigned_delegated(
-    chain: &Chain,
-    payload: TransactionPayload,
-    gas_limit: Option<u64>,
-    expires_at: u64,
-) -> Result<Transaction> {
-    let tx_type = if matches!(payload, TransactionPayload::File(_)) {
-        TransactionType::File
-    } else {
-        TransactionType::Contract
-    };
-    let expiry = chain
-        .shell
-        .index
-        .saturating_add(wallet_validity(&payload))
-        .min(expires_at);
-    engine_tx(Transaction {
-        id: TransactionId::from_bytes([0; 32]),
-        chain_id: chain.genesis.chain_id.clone(),
-        tx_type,
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        payload,
-        timestamp_ms: chain.shell.timestamp_ms,
-        expiry_height: Some(expiry),
-        gas_limit,
-    })
-}
-
-fn spend_body(
-    chain: &Chain,
-    owner: &Address,
-    payload: TransactionPayload,
-    payment: Option<(&Address, Amount)>,
-    gas_limit: Option<u64>,
-    validity: u64,
-) -> Result<(Transaction, Amount)> {
-    let mut utxos = chain.state.utxos_for_address(owner)?;
-    // Preserve the deterministic succession proof output on a takeover block.
-    if validity == 1 && owner != &chain.shell.validator_address {
-        let witness = chain.state.execution_representative_utxo(owner)?;
-        utxos.retain(|item| witness.as_ref().is_none_or(|proof| proof.key != item.key));
-    }
-    let input = utxos
-        .into_iter()
-        .max_by_key(|item| item.amount)
-        .ok_or_else(|| consensus_error("no spendable UTXO for transaction"))?;
-    let tx_type = match &payload {
-        TransactionPayload::File(_) => TransactionType::File,
-        TransactionPayload::Contract(_) => TransactionType::Contract,
-        _ => TransactionType::Transfer,
-    };
-    let mut tx = Transaction {
-        id: TransactionId::from_bytes([0; 32]),
-        chain_id: chain.genesis.chain_id.clone(),
-        tx_type,
-        inputs: vec![TxInput {
-            tx_id: input.key.tx_id,
-            output_index: input.key.output_index,
-            address: owner.clone(),
-            signature: String::new(),
-        }],
-        outputs: vec![TxOutput {
-            address: owner.clone(),
-            amount_satoshis: input.amount,
-        }],
-        payload,
-        timestamp_ms: chain.shell.timestamp_ms,
-        expiry_height: chain.shell.index.checked_add(validity),
-        gas_limit,
-    };
-    // Encoding the largest possible change gives an upper bound on the native fee.
-    if let Some((recipient, amount)) = payment {
-        tx.outputs.push(TxOutput {
-            address: recipient.clone(),
-            amount_satoshis: amount,
-        });
-    }
-    let fee = consensus::calculate_required_fee(&tx, &chain.genesis.params)?;
-    let amount = payment.map_or(Amount::ZERO, |(_, amount)| amount);
-    tx.outputs[0].amount_satoshis = input
-        .amount
-        .checked_sub(amount)?
-        .checked_sub(capability_escrow(&tx.payload))?
-        .checked_sub(fee)?;
-    if tx.outputs[0].amount_satoshis.is_zero() {
-        return Err(NodeError::invalid(
-            "amount",
-            "transaction requires positive change",
-        ));
-    }
-    Ok((engine_tx(tx)?, input.amount))
 }
 
 #[derive(Deserialize, Serialize)]

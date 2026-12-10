@@ -33,7 +33,6 @@ pub enum NodeError {
     Mempool(String),
 
     /// Local resources cannot safely accommodate more runtime work.
-    #[cfg(not(target_arch = "wasm32"))]
     #[error("resource exhaustion: {0}")]
     ResourceExhausted(String),
 

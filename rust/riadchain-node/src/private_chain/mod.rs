@@ -1,33 +1,57 @@
 //! Private succession with ML-DSA-65 signatures and durable signed history.
 
+#[cfg(not(target_arch = "wasm32"))]
 mod account_history;
 mod authority;
+#[cfg(not(target_arch = "wasm32"))]
 mod backup;
+#[cfg(target_arch = "wasm32")]
+pub mod browser;
+#[cfg(not(target_arch = "wasm32"))]
 mod checkpoint;
+#[cfg(not(target_arch = "wasm32"))]
 mod daemon;
+#[cfg(not(target_arch = "wasm32"))]
+mod file_archive;
+#[cfg(not(target_arch = "wasm32"))]
 mod file_peer;
 mod files;
+#[cfg(not(target_arch = "wasm32"))]
 mod history;
+#[cfg(not(target_arch = "wasm32"))]
 mod inbox;
+#[cfg(not(target_arch = "wasm32"))]
 mod network;
+#[cfg(not(target_arch = "wasm32"))]
 mod peer;
 /// Wallet-signed genesis and restricted credentials for single-node setup.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod phone_setup;
+#[cfg(not(target_arch = "wasm32"))]
 mod recent_events;
+#[cfg(not(target_arch = "wasm32"))]
 mod recent_receipts;
+mod record_encoding;
+#[cfg(not(target_arch = "wasm32"))]
 mod rpc;
+#[cfg(not(target_arch = "wasm32"))]
 mod service;
 /// ML-DSA provider and focused signature benchmark.
 pub mod signatures;
 mod state_tree;
+mod wallet;
 
 use self::authority::{
     AUTHORITY_NAMESPACE, AccountAuthority, OPERATIONAL_KEY_NAMESPACE, TxWitness,
     operational_signer_change, rotation, stable_account_id,
 };
-use self::files::{FileArchive, FileLedger};
+#[cfg(not(target_arch = "wasm32"))]
+use self::file_archive::FileArchive;
+use self::files::FileLedger;
 use self::signatures::{SigningKey, Suite};
-use self::state_tree::{StateTree, rebuild_root};
+use self::state_tree::StateTree;
+#[cfg(not(target_arch = "wasm32"))]
+use self::state_tree::rebuild_root;
 use crate::block::{Block, SuccessionProof};
 use crate::canonical::{calculate_transaction_id, encode_transaction_for_id};
 use crate::consensus;
@@ -99,6 +123,13 @@ fn account_id(suite: Suite, key: &[u8]) -> AccountId {
         .expect("fixed digest slice")
 }
 
+pub(in crate::private_chain) fn wallet_address(key: &[u8]) -> Result<Address> {
+    if key.len() != Suite::MlDsa65.public_key_len() {
+        return Err(signed_error("expected a raw ML-DSA-65 public key"));
+    }
+    crate::types::pq_account_address(key)
+}
+
 fn engine_hash(hash: &Hash) -> Result<BlockHash> {
     BlockHash::parse(hex::encode(&hash[..32]))
 }
@@ -137,7 +168,8 @@ impl Genesis {
     fn id(&self) -> Result<Hash> {
         self.params.validate()?;
         if self.suite != Suite::MlDsa65
-            || self.params.network_mode != NetworkMode::Private
+            || (self.params.network_mode == NetworkMode::Regtest
+                && self.params.file_min_peer_acks_for_mining != 0)
             || self.participants.is_empty()
             || self.participants.len() > MAX_ACCOUNTS
             || !self.participants.contains_key(&self.producer)
@@ -164,7 +196,7 @@ impl Genesis {
         for (alias, entry) in &self.participants {
             if alias.is_contract()
                 || entry.key.len() != self.suite.public_key_len()
-                || network::wallet_address(&entry.key)? != *alias
+                || wallet_address(&entry.key)? != *alias
                 || !identities.insert(account_id(self.suite, &entry.key))
             {
                 return Err(consensus_error("invalid or duplicate genesis participant"));
@@ -203,9 +235,7 @@ impl Genesis {
         ] {
             if key.len() != self.suite.public_key_len()
                 || !identities.insert(account_id(self.suite, key))
-                || self
-                    .participants
-                    .contains_key(&network::wallet_address(key)?)
+                || self.participants.contains_key(&wallet_address(key)?)
             {
                 return Err(consensus_error("invalid or duplicate genesis machine key"));
             }
@@ -362,6 +392,7 @@ impl SignedTx {
         Ok(required)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn sign_owner(mut self, chain: &Chain, owner: &Address, signer: &SigningKey) -> Result<Self> {
         let key_epoch = chain
             .account_authority(owner)
@@ -632,7 +663,7 @@ impl Chain {
                 StateEffect::ProductionSigner {
                     owner: genesis.producer.clone(),
                     before: None,
-                    after: Some(network::wallet_address(&machine.operational_public_key)?),
+                    after: Some(wallet_address(&machine.operational_public_key)?),
                 },
             )?;
             operational_keys.insert(
@@ -869,6 +900,7 @@ impl Chain {
         ))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn propose(
         &self,
         timestamp: u64,
@@ -877,21 +909,28 @@ impl Chain {
         archive: &FileArchive,
         signer: &SigningKey,
     ) -> Result<SignedBlock> {
-        self.propose_block(timestamp, producer, transactions, archive, signer, false)
+        self.propose_block(timestamp, producer, transactions, signer, false, |file| {
+            archive
+                .open_candidate_file(&file.cid, file.size)
+                .map(|_| ())
+                .map_err(NodeError::Storage)
+        })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn is_provisional(&self) -> bool {
         self.provisional
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn propose_provisional(
         &self,
         timestamp: u64,
         producer: Address,
-        archive: &FileArchive,
+        _archive: &FileArchive,
         signer: &SigningKey,
     ) -> Result<SignedBlock> {
-        self.propose_block(timestamp, producer, Vec::new(), archive, signer, true)
+        self.propose_block(timestamp, producer, Vec::new(), signer, true, |_| Ok(()))
     }
 
     fn propose_block(
@@ -899,9 +938,9 @@ impl Chain {
         timestamp: u64,
         producer: Address,
         transactions: Vec<SignedTx>,
-        archive: &FileArchive,
         signer: &SigningKey,
         provisional: bool,
+        check_file: impl Fn(&crate::transaction::FilePayload) -> Result<()>,
     ) -> Result<SignedBlock> {
         if !self.signer_authorized(&producer, signer.public_key())? {
             return Err(signed_error(
@@ -929,9 +968,7 @@ impl Chain {
         };
         for item in &transactions {
             if let TransactionPayload::File(file) = &item.tx.payload {
-                archive
-                    .open_candidate_file(&file.cid, file.size)
-                    .map_err(NodeError::Storage)?;
+                check_file(file)?;
             }
         }
         let mut block = SignedBlock {
@@ -958,6 +995,7 @@ impl Chain {
         Ok(block)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn apply(&mut self, block: &SignedBlock) -> Result<Vec<ExecutionReceipt>> {
         let (candidate, receipts) = self.validate(block)?;
         *self = candidate;
@@ -986,6 +1024,7 @@ impl Chain {
         Ok((candidate, receipts))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn rebuilt_root(&self) -> Result<Hash> {
         let mut rows = initial_rows(
             &self.state,
@@ -1005,12 +1044,17 @@ impl Chain {
         .map_err(consensus_error)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn verify_live_files(&self, archive: &FileArchive) -> Result<()> {
         archive.verify_active(&self.files).map_err(consensus_error)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod demo;
+#[cfg(not(target_arch = "wasm32"))]
 pub use demo::{DemoReport, demo};
+#[cfg(not(target_arch = "wasm32"))]
 pub use network::run_private_network_command;
+#[cfg(not(target_arch = "wasm32"))]
 pub use service::{DeploymentConfig, HostedLeaseScope, OperatorCommand, protocol_capabilities};

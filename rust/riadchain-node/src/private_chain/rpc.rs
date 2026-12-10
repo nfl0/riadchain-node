@@ -3,13 +3,18 @@
 use super::history::{History, SignedBlockRead, TransactionOutcome};
 use super::inbox::{Inbox, Operation, Pending};
 use super::network::{
-    capability_escrow, lock_history, unsigned_contract, unsigned_delegated, unsigned_key_rotation,
-    unsigned_operation, unsigned_retirement, wall_time_ms, wallet_validity,
+    lock_history, unsigned_contract, unsigned_delegated, unsigned_key_rotation, unsigned_operation,
+    unsigned_retirement, wall_time_ms,
 };
 use super::recent_receipts::ReceiptCacheLimits;
+use super::wallet::{
+    MAX_CONTRACT_ARGS, MESSAGE_OVERHEAD, check_contract, check_expiry, check_method, check_pin,
+    check_wallet_payload, contract_call_args, decode_wallet_submission, make_draft, read_anchor,
+    simulate_candidate_at, wallet_draft,
+};
 use super::{
     Address, Amount, Chain, FileArchive, HOSTED_FILE_PEER_ACKS, NodeError, Result, SignedBlock,
-    SignedTx, TransactionId, TransactionPayload, TransactionType, TxWitness,
+    SignedTx, TransactionId, TransactionPayload,
 };
 use crate::executor::{ExecutionReceipt, TransactionExecutor, validate_capability_authorization};
 use crate::pb;
@@ -19,15 +24,13 @@ use crate::state::{ContractEvent, ContractValue, DeviceCapability, TokenRecord};
 use crate::transaction::{CapabilityAuthorization, ContractPayload, FilePayload, Transaction};
 use crate::unixfs::{describe_reader, validate_cid};
 use crate::wire::CONNECT_PROTO_CONTENT_TYPE;
-use crate::wire_conversions::{
-    capability_to_proto, contract_event_to_proto, receipt_to_proto, transaction_from_proto,
-    transaction_to_proto,
-};
+use crate::wire_conversions::{capability_to_proto, contract_event_to_proto, receipt_to_proto};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, Response, StatusCode, body::Incoming, header};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use prost::Message;
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -43,10 +46,7 @@ use zeroize::Zeroizing;
 
 const PREFIX: &str = "/riadchain.v1.NetworkService/";
 const CHUNK: usize = 1024 * 1024;
-const MESSAGE_OVERHEAD: usize = 128 * 1024;
 const MAX_CLIENTS: usize = 8;
-const MAX_CONTRACT_CODE: usize = 64 * 1024;
-const MAX_CONTRACT_ARGS: usize = 32 * 1024;
 const MAX_VIEW_RESPONSE: usize = 256 * 1024;
 const BLOCK_READ_BUDGET: u64 = 2 * 1024 * 1024;
 const MAX_BLOCK_DETAIL_BYTES: usize = 1024 * 1024;
@@ -1978,26 +1978,6 @@ fn run_contract_view(
     })
 }
 
-fn read_anchor(chain: &Chain) -> pb::ReadAnchor {
-    pb::ReadAnchor {
-        chain_id: chain.genesis.chain_id.to_string(),
-        genesis_hash: hex::encode(chain.pin),
-        block_index: chain.shell.index,
-        block_hash: hex::encode(chain.tip),
-        state_hash: hex::encode(chain.tree.root()),
-        protocol_version: chain.shell.protocol_version,
-        timestamp_ms: chain.shell.timestamp_ms,
-    }
-}
-
-fn make_draft(chain: &Chain, tx: Transaction, input: Amount) -> Call<pb::NetworkDraft> {
-    let available = input.checked_sub(capability_escrow(&tx.payload))?;
-    let fee = tx.outputs.iter().try_fold(available, |remaining, out| {
-        remaining.checked_sub(out.amount_satoshis)
-    })?;
-    wallet_draft(chain, tx, input, fee, None, None)
-}
-
 fn make_delegated_draft(
     chain: &Chain,
     tx: Transaction,
@@ -2012,42 +1992,6 @@ fn make_delegated_draft(
         Some(capability_to_proto(capability)),
         None,
     )
-}
-
-fn wallet_draft(
-    chain: &Chain,
-    tx: Transaction,
-    input: Amount,
-    fee: Amount,
-    sponsorship: Option<pb::DeviceCapability>,
-    retirement: Option<TransactionId>,
-) -> Call<pb::NetworkDraft> {
-    let signer = match &sponsorship {
-        Some(capability) => Address::parse_pq_account(&capability.delegate)?,
-        None => tx
-            .single_signer()
-            .cloned()
-            .ok_or_else(|| RpcError::bad_request("wallet input owner required"))?,
-    };
-    let key_epoch = chain
-        .account_authority(&signer)
-        .map(|value| value.key_epoch)
-        .unwrap_or(0);
-    let tx = SignedTx {
-        tx,
-        retire: retirement,
-        witnesses: BTreeMap::new(),
-    };
-    Ok(pb::NetworkDraft {
-        genesis_hash: hex::encode(chain.pin),
-        signing_digest: tx.witness_message(&chain.pin, &signer, key_epoch)?.to_vec(),
-        transaction: Some(transaction_to_proto(&tx.tx)),
-        input_amount: input.to_string(),
-        fee: fee.to_string(),
-        sponsorship,
-        retired_upload_id: tx.retire.as_ref().map(ToString::to_string),
-        key_epoch,
-    })
 }
 
 fn lookup_capability(chain: &Chain, id: &TransactionId) -> Call<DeviceCapability> {
@@ -2074,104 +2018,6 @@ fn check_wallet_capability(chain: &Chain, tx: &Transaction) -> Call<Amount> {
         return Err(RpcError::bad_request("capability fee vault exhausted"));
     }
     Ok(fee)
-}
-
-fn contract_call_args(bytes: &[u8]) -> Call<serde_json::Value> {
-    if bytes.len() > MAX_CONTRACT_ARGS {
-        return Err(RpcError::bad_request("contract arguments exceed 32 KiB"));
-    }
-    if bytes.is_empty() {
-        return Ok(serde_json::json!({}));
-    }
-    crate::wire_admission::check_payload_json(bytes)?;
-    serde_json::from_slice(bytes)
-        .map_err(|_| RpcError::bad_request("invalid contract argument JSON"))
-}
-
-fn check_method(method: &str) -> Call<()> {
-    if method.is_empty() || method.len() > 128 || method.chars().any(char::is_control) {
-        return Err(RpcError::bad_request(
-            "expected a contract method of 1 to 128 bytes",
-        ));
-    }
-    Ok(())
-}
-
-fn check_contract(payload: &ContractPayload, gas: Option<u64>, delegated: bool) -> Call<()> {
-    if !gas.is_some_and(|value| value > 0 && value <= i64::MAX as u64) {
-        return Err(RpcError::bad_request(
-            "a positive contract gas limit is required",
-        ));
-    }
-    match payload {
-        ContractPayload::Deploy {
-            code,
-            salt,
-            upgrade_authority,
-        } if !delegated
-            && !code.is_empty()
-            && code.len() <= MAX_CONTRACT_CODE
-            && !salt.is_empty()
-            && salt.len() <= 128
-            && !salt.chars().any(char::is_control)
-            && upgrade_authority
-                .as_ref()
-                .is_none_or(|address| !address.is_contract()) =>
-        {
-            Ok(())
-        }
-        ContractPayload::Call {
-            contract_address,
-            method,
-            data,
-            value_satoshis,
-            token_spend,
-            authorization,
-        } if contract_address.is_contract()
-            && data.is_object()
-            && value_satoshis.is_zero()
-            && token_spend.is_none()
-            && authorization.is_some() == delegated =>
-        {
-            check_method(method)?;
-            if serde_json::to_vec(data).map_err(NodeError::from)?.len() > MAX_CONTRACT_ARGS {
-                return Err(RpcError::bad_request("contract arguments exceed 32 KiB"));
-            }
-            Ok(())
-        }
-        ContractPayload::GrantCapability {
-            delegate,
-            contract_address,
-            methods,
-            expires_at_height,
-            max_gas_per_call,
-            max_calls_per_block,
-            fee_budget_satoshis,
-            ..
-        } if !delegated
-            && !delegate.is_contract()
-            && contract_address.is_contract()
-            && !methods.is_empty()
-            && methods.len() <= 32
-            && methods.windows(2).all(|pair| pair[0] < pair[1])
-            && *expires_at_height > 0
-            && *max_gas_per_call > 0
-            && (1..=1024).contains(max_calls_per_block)
-            && !fee_budget_satoshis.is_zero() =>
-        {
-            for method in methods {
-                check_method(method)?;
-            }
-            Ok(())
-        }
-        ContractPayload::TopUpCapability {
-            amount_satoshis, ..
-        } if !delegated && !amount_satoshis.is_zero() => Ok(()),
-        ContractPayload::RevokeCapability { .. } if !delegated => Ok(()),
-        _ => Err(RpcError::bad_request(
-            "expected a bounded deployment, zero-value call, or capability lifecycle action",
-        )),
-    }
 }
 
 fn verify_existing_chunk(
@@ -2206,97 +2052,6 @@ fn conflict(message: &str) -> RpcError {
         status: 409,
         message: message.into(),
     }
-}
-
-fn check_pin(chain: &Chain, pin: &str) -> Result<()> {
-    if pin != hex::encode(chain.pin) {
-        return Err(NodeError::invalid(
-            "genesis",
-            "signed genesis does not match RPC chain pin",
-        ));
-    }
-    Ok(())
-}
-
-fn decode_wallet_submission(chain: &Chain, request: pb::NetworkSubmitRequest) -> Call<SignedTx> {
-    check_pin(chain, &request.genesis_hash)?;
-    let raw = request
-        .transaction
-        .ok_or_else(|| RpcError::bad_request("transaction required"))?;
-    if raw.inputs.len() > 1
-        || raw.outputs.len() > 2
-        || raw.payload_json.len() > MESSAGE_OVERHEAD
-        || request.signature.len() != chain.genesis.suite.signature_len()
-        || request.signer_public_key.len() != chain.genesis.suite.public_key_len()
-    {
-        return Err(RpcError::bad_request(
-            "expected a bounded one-input ML-DSA-65 transaction",
-        ));
-    }
-    let tx = transaction_from_proto(&raw)
-        .map_err(|_| RpcError::bad_request("invalid wallet transaction encoding"))?;
-    if tx.chain_id != chain.genesis.chain_id || tx.expiry_height.is_none() {
-        return Err(RpcError::bad_request(
-            "unexpected wallet transaction domain or expiry",
-        ));
-    }
-    let delegated = tx.capability_authorization().is_some();
-    let retire = request
-        .retired_upload_id
-        .map(TransactionId::parse)
-        .transpose()?;
-    let signer = if let Some(authorization) = tx.capability_authorization() {
-        if !tx.inputs.is_empty() || !tx.outputs.is_empty() || !authorization.signature.is_empty() {
-            return Err(RpcError::bad_request(
-                "unexpected delegated signature or UTXOs",
-            ));
-        }
-        Address::parse_pq_account(
-            request
-                .delegated_signer
-                .ok_or_else(|| RpcError::bad_request("delegated signer required"))?,
-        )?
-    } else {
-        let owner = tx
-            .single_signer()
-            .ok_or_else(|| RpcError::bad_request("wallet input owner required"))?;
-        if request.delegated_signer.is_some()
-            || tx.inputs.len() != 1
-            || tx.outputs.first().map(|out| &out.address) != Some(owner)
-            || tx.outputs.iter().any(|out| out.amount_satoshis.is_zero())
-        {
-            return Err(RpcError::bad_request("unexpected wallet input or outputs"));
-        }
-        owner.clone()
-    };
-    if retire.is_some() {
-        if delegated
-            || tx.tx_type != TransactionType::Transfer
-            || tx.payload != TransactionPayload::Transfer
-            || tx.gas_limit.is_some()
-            || tx.outputs.len() != 1
-        {
-            return Err(RpcError::bad_request(
-                "invalid owner FILE retirement envelope",
-            ));
-        }
-    } else {
-        check_wallet_payload(chain, &tx, delegated)?;
-    }
-    let item = SignedTx {
-        tx,
-        retire,
-        witnesses: BTreeMap::from([(
-            signer,
-            TxWitness {
-                public_key: request.signer_public_key,
-                key_epoch: request.key_epoch,
-                signature: request.signature,
-            },
-        )]),
-    };
-    item.commitment(&chain.genesis, &chain.pin)?;
-    Ok(item)
 }
 
 fn confirmed_original(
@@ -2347,60 +2102,6 @@ fn check_retained_file(
     Ok(())
 }
 
-fn check_wallet_payload(chain: &Chain, tx: &Transaction, delegated: bool) -> Call<()> {
-    let outputs = if delegated { 0 } else { 1 };
-    match &tx.payload {
-        TransactionPayload::Transfer
-            if !delegated
-                && tx.tx_type == TransactionType::Transfer
-                && tx.gas_limit.is_none()
-                && tx.outputs.len() == 2
-                && tx.outputs[1].address != tx.outputs[0].address
-                && tx.outputs[1].address.is_pq_account() => {}
-        TransactionPayload::File(file)
-            if tx.tx_type == TransactionType::File
-                && tx.gas_limit.is_none()
-                && tx.outputs.len() == outputs
-                && file.authorization.is_some() == delegated
-                && file.storage == "helia"
-                && file.filename.is_none()
-                && file.mime_type.is_none()
-                && file.size > 0
-                && file.size <= chain.genesis.params.max_file_bytes =>
-        {
-            validate_cid(&file.cid)?;
-        }
-        TransactionPayload::Contract(payload)
-            if tx.tx_type == TransactionType::Contract && tx.outputs.len() == outputs =>
-        {
-            check_contract(payload, tx.gas_limit, delegated)?;
-        }
-        _ => {
-            return Err(RpcError::bad_request(
-                "unsupported wallet transaction payload",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn check_expiry(chain: &Chain, item: &SignedTx) -> Result<()> {
-    if !item.tx.expiry_height.is_some_and(|height| {
-        height > chain.shell.index
-            && height
-                <= chain
-                    .shell
-                    .index
-                    .saturating_add(wallet_validity(&item.tx.payload))
-    }) {
-        return Err(NodeError::invalid(
-            "expiry_height",
-            "original wallet transaction is outside its admissible height window",
-        ));
-    }
-    Ok(())
-}
-
 /// Run the same ordinary consensus transition without creating a producer signature.
 pub(super) fn check_candidate(chain: &Chain, item: &SignedTx) -> Result<()> {
     if !simulate_candidate(chain, item)?.success {
@@ -2412,35 +2113,7 @@ pub(super) fn check_candidate(chain: &Chain, item: &SignedTx) -> Result<()> {
 }
 
 fn simulate_candidate(chain: &Chain, item: &SignedTx) -> Result<ExecutionReceipt> {
-    check_expiry(chain, item)?;
-    let height = chain
-        .shell
-        .index
-        .checked_add(1)
-        .ok_or_else(|| NodeError::consensus("height overflow"))?;
-    let timestamp = wall_time_ms()?.max(
-        chain
-            .shell
-            .timestamp_ms
-            .saturating_add(chain.genesis.params.block_interval_ms),
-    );
-    let draft = SignedBlock {
-        height,
-        timestamp,
-        parent: chain.tip,
-        producer: chain.shell.validator_address.clone(),
-        succession: None,
-        provisional: false,
-        transactions: vec![item.clone()],
-        state_root: [0; 48],
-        signature: Vec::new(),
-    };
-    draft.id(&chain.genesis, &chain.pin)?;
-    let (_, receipts) = chain.evaluate(&draft, &[0; 48])?;
-    receipts
-        .into_iter()
-        .find(|receipt| receipt.tx_id == item.tx.id)
-        .ok_or_else(|| NodeError::consensus("missing original candidate receipt"))
+    simulate_candidate_at(chain, item, wall_time_ms()?)
 }
 
 fn file_waiting_enabled(chain: &Chain) -> bool {

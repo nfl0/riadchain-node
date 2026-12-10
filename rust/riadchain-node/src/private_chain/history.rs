@@ -3,6 +3,7 @@
 use super::account_history::{AccountHistory, AccountPosition};
 use super::recent_events::RecentEvents;
 use super::recent_receipts::{ReceiptCacheLimits, RecentReceipts};
+pub(super) use super::record_encoding::{decode_record, encode_record};
 use super::{Chain, FileArchive, Genesis, Hash, SignedBlock, Suite, checkpoint, digest};
 use crate::executor::ExecutionReceipt;
 use crate::memory::check_buffer_headroom;
@@ -12,7 +13,6 @@ use crate::storage_io::DataDirLock;
 use crate::storage_io::{create_dir_all_durable, path_entry_exists};
 use crate::transaction::{ContractPayload, TransactionPayload};
 use crate::{Address, Amount, NodeError, Result, TransactionId};
-use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -27,7 +27,6 @@ const GENESIS_MAGIC: &[u8; 8] = b"RCPQGEN1";
 const BLOCK_MAGIC: &[u8; 8] = b"RCPQBLK1";
 const HEADER_BYTES: usize = 8 + 4 + 48;
 const MAX_GENESIS_RECORD_BYTES: usize = 512 * 1024;
-const MAX_DEPTH: usize = 128;
 pub(super) const MAX_BLOCK_RECORD_BYTES: usize = HARD_MAX_BLOCK_BYTES as usize;
 
 #[derive(Clone, Eq, PartialEq)]
@@ -1040,77 +1039,6 @@ pub(super) fn decode_block(payload: &[u8]) -> Result<SignedBlock> {
     decode_record(payload, MAX_BLOCK_RECORD_BYTES)
 }
 
-pub(super) fn encode_record(value: &impl Serialize, limit: usize) -> Result<Vec<u8>> {
-    let mut writer = BoundedBuffer {
-        bytes: Vec::new(),
-        limit,
-    };
-    ciborium::into_writer(value, &mut writer).map_err(|error| match error {
-        ciborium::ser::Error::Io(error) if error.kind() == io::ErrorKind::OutOfMemory => {
-            NodeError::ResourceExhausted(error.to_string())
-        }
-        error => NodeError::Encoding(error.to_string()),
-    })?;
-    Ok(writer.bytes)
-}
-
-pub(super) fn decode_record<T: DeserializeOwned + Serialize>(
-    bytes: &[u8],
-    limit: usize,
-) -> Result<T> {
-    if bytes.is_empty() || bytes.len() > limit {
-        return Err(NodeError::Encoding(
-            "signed record is outside its byte limit".into(),
-        ));
-    }
-    check_buffer_headroom(bytes.len())?;
-    let mut input = bytes;
-    let record = ciborium::de::from_reader_with_recursion_limit(&mut input, MAX_DEPTH)
-        .map_err(|error| NodeError::Encoding(error.to_string()))?;
-    if !input.is_empty() || encode_record(&record, limit)? != bytes {
-        return Err(NodeError::Encoding(
-            "noncanonical signed record encoding".into(),
-        ));
-    }
-    Ok(record)
-}
-
-struct BoundedBuffer {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl Write for BoundedBuffer {
-    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-        if input.len() > self.limit - self.bytes.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "signed record exceeds byte limit",
-            ));
-        }
-        let required = self.bytes.len() + input.len();
-        if required > self.bytes.capacity() {
-            let capacity = required
-                .max(self.bytes.capacity().saturating_mul(2))
-                .min(self.limit);
-            self.bytes
-                .try_reserve_exact(capacity - self.bytes.len())
-                .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::OutOfMemory,
-                        "unable to reserve signed record buffer",
-                    )
-                })?;
-        }
-        self.bytes.extend_from_slice(input);
-        Ok(input.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn write_frame(file: &mut File, offset: u64, magic: &[u8; 8], payload: &[u8]) -> Result<Frame> {
     let length = u32::try_from(payload.len())
         .map_err(|_| storage_error("signed history frame exceeds format limit"))?;
@@ -1217,7 +1145,7 @@ fn history_io_error(error: NodeError) -> NodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::private_chain::files::FileArchive;
+    use crate::private_chain::file_archive::FileArchive;
     use crate::private_chain::signatures::SigningKey;
     use crate::private_chain::{Participant, network, signed_error};
     use crate::protocol::ProtocolParams;

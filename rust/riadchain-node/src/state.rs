@@ -22,7 +22,6 @@ mod disk;
 pub(crate) use disk::{
     read_record as read_checkpoint_record, write_record as write_checkpoint_record,
 };
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "private_chain/state_rows.rs"]
 pub(crate) mod pq_rows;
 pub use contract_registry::ContractCode;
@@ -432,7 +431,6 @@ pub(crate) fn is_canonical_production_account(address: &Address) -> bool {
 /// Authoritative replay state plus deterministic derived materializations.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ChainState {
-    #[cfg(not(target_arch = "wasm32"))]
     #[serde(skip)]
     pq_state_tree: bool,
     /// Active UTXO set.
@@ -484,7 +482,6 @@ pub struct ChainState {
 
 /// Minimal immutable projection for contract reads. Deliberately not ChainState:
 /// it cannot be hashed, simulated, checkpointed or published as replay state.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ContractReadState {
     contracts: ContractRegistry,
     contract_storage: ContractStorage,
@@ -492,7 +489,6 @@ pub(crate) struct ContractReadState {
     native_balances: StateTable<Address, Amount>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ContractReadState {
     pub(crate) fn contracts(&self) -> &ContractRegistry {
         &self.contracts
@@ -535,7 +531,6 @@ struct PreparedScheduledCallEffect {
 /// Bounded native membership state captured while its journal is validated.
 impl ChainState {
     /// Pin only contract-observable tables, retaining the validated balance view.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn contract_read_snapshot(&self) -> Result<ContractReadState> {
         Ok(ContractReadState {
             contracts: self.contracts.clone(),
@@ -555,7 +550,6 @@ impl ChainState {
     pub fn new(protocol_params: ProtocolParams) -> Result<Self> {
         protocol_params.validate()?;
         Ok(Self {
-            #[cfg(not(target_arch = "wasm32"))]
             pq_state_tree: false,
             utxos: StateTable::default(),
             utxo_accumulator: None,
@@ -579,7 +573,6 @@ impl ChainState {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_private_chain(protocol_params: ProtocolParams) -> Result<Self> {
         let mut state = Self::new(protocol_params)?;
         state.pq_state_tree = true;
@@ -587,14 +580,7 @@ impl ChainState {
     }
 
     pub(crate) fn uses_post_quantum_addresses(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.pq_state_tree
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
+        self.pq_state_tree
     }
 
     fn uses_curve_commitment(&self) -> bool {
@@ -628,10 +614,7 @@ impl ChainState {
             ));
         }
         let mut next = Self::new(self.protocol_params.clone())?;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            next.pq_state_tree = self.pq_state_tree;
-        }
+        next.pq_state_tree = self.pq_state_tree;
         let post_quantum = self.uses_post_quantum_addresses();
         for (index, output) in outputs.iter().enumerate() {
             if output.address.is_pq() != post_quantum {
@@ -948,6 +931,7 @@ impl ChainState {
     }
 
     /// Read up to `limit` owned tokens in increasing token ID order.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn account_token_page(
         &self,
         address: &Address,
@@ -1545,7 +1529,6 @@ impl ChainState {
     #[cfg(test)]
     pub(crate) fn checkpoint_snapshot(&self) -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
             pq_state_tree: self.pq_state_tree,
             utxos: self.utxos.clone(),
             utxo_accumulator: self.utxo_accumulator.clone(),

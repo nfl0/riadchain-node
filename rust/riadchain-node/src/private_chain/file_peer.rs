@@ -1,6 +1,7 @@
 //! Bounded, recoverable receiver storage for a FILE that is not yet confirmed.
 
-use super::files::{FileLedger, FileStamp};
+use super::file_archive::FileStamp;
+use super::files::FileLedger;
 use super::{FileArchive, NodeError, Result, SignedTx, TransactionId};
 use crate::protocol::HARD_MAX_FILE_BYTES;
 use crate::state::UtxoKey;

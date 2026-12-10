@@ -1,7 +1,9 @@
-//! Raw FIPS 204 signing and verification for native signed data and offline benchmarks.
+//! Raw FIPS 204 signing and verification for signed chain data.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_arch = "wasm32"))]
 use aws_lc_rs::signature::{
     KeyPair, ML_DSA_44, ML_DSA_44_SIGNING, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair,
     PqdsaSigningAlgorithm, PqdsaVerificationAlgorithm, UnparsedPublicKey,
@@ -30,12 +32,18 @@ impl Suite {
 
     /// Exact FIPS 204 raw public-key length in bytes.
     pub fn public_key_len(self) -> usize {
-        self.signing_algorithm().public_key_len()
+        match self {
+            Self::MlDsa44 => 1312,
+            Self::MlDsa65 => 1952,
+        }
     }
 
     /// Exact FIPS 204 raw signature length in bytes.
     pub fn signature_len(self) -> usize {
-        self.signing_algorithm().signature_len()
+        match self {
+            Self::MlDsa44 => 2420,
+            Self::MlDsa65 => 3309,
+        }
     }
 
     /// Verify a caller-supplied, domain-separated message with pure ML-DSA.
@@ -52,11 +60,15 @@ impl Suite {
             return Err(SignatureError::SignatureLength);
         }
         check_message_length(message)?;
-        UnparsedPublicKey::new(self.verification_algorithm(), public_key)
+        #[cfg(not(target_arch = "wasm32"))]
+        return UnparsedPublicKey::new(self.verification_algorithm(), public_key)
             .verify(message, signature)
-            .map_err(|_| SignatureError::InvalidSignature)
+            .map_err(|_| SignatureError::InvalidSignature);
+        #[cfg(target_arch = "wasm32")]
+        return verify_browser(self, public_key, message, signature);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn signing_algorithm(self) -> &'static PqdsaSigningAlgorithm {
         match self {
             Self::MlDsa44 => &ML_DSA_44_SIGNING,
@@ -64,6 +76,7 @@ impl Suite {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn verification_algorithm(self) -> &'static PqdsaVerificationAlgorithm {
         match self {
             Self::MlDsa44 => &ML_DSA_44,
@@ -73,11 +86,13 @@ impl Suite {
 }
 
 /// An in-memory signing key.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct SigningKey {
     suite: Suite,
     key: PqdsaKeyPair,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SigningKey {
     /// Generate a fresh key with the provider's secure random generator.
     pub fn generate(suite: Suite) -> Result<Self, SignatureError> {
@@ -110,6 +125,63 @@ impl SigningKey {
             return Err(SignatureError::SignatureLength);
         }
         Ok(signature)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn verify_browser(
+    suite: Suite,
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), SignatureError> {
+    use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature, Verifier, VerifyingKey};
+    if suite != Suite::MlDsa65 {
+        return Err(SignatureError::InvalidSignature);
+    }
+    let raw_key = EncodedVerifyingKey::<MlDsa65>::try_from(public_key)
+        .map_err(|_| SignatureError::PublicKeyLength)?;
+    let signature =
+        Signature::<MlDsa65>::try_from(signature).map_err(|_| SignatureError::InvalidSignature)?;
+    VerifyingKey::<MlDsa65>::decode(&raw_key)
+        .verify(message, &signature)
+        .map_err(|_| SignatureError::InvalidSignature)
+}
+
+/// Disposable browser block signer derived from an explicit FIPS 204 seed.
+#[cfg(target_arch = "wasm32")]
+pub struct SigningKey {
+    key: ml_dsa::SigningKey<ml_dsa::MlDsa65>,
+    public_key: ml_dsa::EncodedVerifyingKey<ml_dsa::MlDsa65>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SigningKey {
+    /// Construct the browser producer from its 32-byte ML-DSA-65 seed.
+    pub fn from_seed(suite: Suite, seed: &[u8; 32]) -> Result<Self, SignatureError> {
+        use ml_dsa::Keypair;
+        if suite != Suite::MlDsa65 {
+            return Err(SignatureError::KeyGeneration);
+        }
+        let key = ml_dsa::SigningKey::from_seed(&(*seed).into());
+        let public_key = key.verifying_key().encode();
+        Ok(Self { key, public_key })
+    }
+
+    /// Borrow the raw FIPS 204 public key.
+    pub fn public_key(&self) -> &[u8] {
+        self.public_key.as_slice()
+    }
+
+    /// Use FIPS 204 deterministic signing with empty context for demo blocks.
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignatureError> {
+        use ml_dsa::Signer;
+        check_message_length(message)?;
+        let signature = self
+            .key
+            .try_sign(message)
+            .map_err(|_| SignatureError::Signing)?;
+        Ok(signature.encode().to_vec())
     }
 }
 
@@ -150,6 +222,7 @@ pub enum SignatureError {
 }
 
 /// Elapsed totals across the reported sample count for one suite.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct Benchmark {
     /// Number of samples for each operation.
@@ -165,6 +238,7 @@ pub struct Benchmark {
 }
 
 /// Measure both normal verification and rejection on one thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn benchmark(suite: Suite, samples: u32) -> Result<Benchmark, SignatureError> {
     if !(1..=10_000).contains(&samples) {
         return Err(SignatureError::SampleCount);
@@ -207,6 +281,7 @@ pub fn benchmark(suite: Suite, samples: u32) -> Result<Benchmark, SignatureError
     Ok(result)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
     use super::*;
