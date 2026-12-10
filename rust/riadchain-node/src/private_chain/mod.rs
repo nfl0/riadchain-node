@@ -38,7 +38,11 @@ mod rpc;
 mod service;
 /// ML-DSA provider and focused signature benchmark.
 pub mod signatures;
-mod state_tree;
+pub(crate) mod state_tree;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_support;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod tests;
 mod wallet;
 
 use self::authority::{
@@ -503,16 +507,6 @@ impl SignatureVerifier for Witnesses {
     ) -> Result<()> {
         self.require(tx, expected)
     }
-
-    fn supports_pq_account_authority(&self) -> bool {
-        true
-    }
-
-    fn verify_block(&self, _: &Block, _: &[u8]) -> Result<()> {
-        Err(signed_error(
-            "private network must authenticate its signed block envelope",
-        ))
-    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -647,7 +641,7 @@ impl Chain {
                 })
                 .collect(),
         )?;
-        let mut state = ChainState::new_private_chain(genesis.params.clone())?;
+        let mut state = ChainState::new(genesis.params.clone())?;
         state.initialize_genesis(&tx.id, &tx.outputs)?;
         StateTransition::default().apply(
             &mut state,

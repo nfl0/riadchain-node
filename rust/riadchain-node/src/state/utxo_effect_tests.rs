@@ -40,7 +40,7 @@ fn fragmented_owner_spends_and_new_output_roll_back_exactly() {
     let owner = address('1');
     let mut state = funded_state(&vec![(owner.clone(), 3); 512]);
     let base = state.clone();
-    let base_hash = state.state_hash().unwrap();
+    let base_hash = base.state_hash().unwrap();
     let mut transition = StateTransition::default();
     let candidate = transition
         .preview(&mut state, |state, transition| {
@@ -68,10 +68,7 @@ fn fragmented_owner_spends_and_new_output_roll_back_exactly() {
                 Amount::from_satoshis(1536)
             );
             state.validate_materialization()?;
-            assert_eq!(
-                transition.state_hash_after(&base_hash)?,
-                state.state_hash()?
-            );
+            assert_eq!(transition.state_hash_after(&base)?, state.state_hash()?);
             Ok(state.clone())
         })
         .unwrap();
@@ -85,7 +82,7 @@ fn same_owner_replacement_and_noop_keep_exact_index_and_root() {
     let owner = address('1');
     let mut state = funded_state(&[(owner.clone(), u128::MAX)]);
     let base = state.clone();
-    let base_hash = state.state_hash().unwrap();
+    let base_hash = base.state_hash().unwrap();
     let original = state.utxos.values().next().unwrap().unwrap();
     let mut replacement = original.clone();
     replacement.created_at_height = 2;
@@ -127,10 +124,7 @@ fn same_owner_replacement_and_noop_keep_exact_index_and_root() {
                 Some(replacement.clone())
             );
             state.validate_materialization()?;
-            assert_eq!(
-                transition.state_hash_after(&base_hash)?,
-                state.state_hash()?
-            );
+            assert_eq!(transition.state_hash_after(&base)?, state.state_hash()?);
             assert_ne!(state.state_hash()?, base_hash);
             Ok(())
         })
@@ -144,7 +138,6 @@ fn owner_replacement_and_last_spend_clean_empty_index_rows_and_reverse() {
     let other = address('2');
     let mut state = funded_state(&[(owner.clone(), 7), (other.clone(), 11)]);
     let base = state.clone();
-    let base_hash = state.state_hash().unwrap();
     let original = state.utxos.values().next().unwrap().unwrap();
     let mut replacement = original.clone();
     replacement.address = other.clone();
@@ -184,10 +177,7 @@ fn owner_replacement_and_last_spend_clean_empty_index_rows_and_reverse() {
             assert!(state.derived_views.utxos_by_address.is_empty()?);
             assert!(state.derived_views.balances_by_address.is_empty()?);
             state.validate_materialization()?;
-            assert_eq!(
-                transition.state_hash_after(&base_hash)?,
-                state.state_hash()?
-            );
+            assert_eq!(transition.state_hash_after(&base)?, state.state_hash()?);
             Ok(())
         })
         .unwrap();
@@ -230,7 +220,6 @@ fn utxo_preparation_failures_leave_all_fields_and_journal_unchanged() {
         .utxos_by_address
         .remove(&(owner.clone(), original.key.clone()))
         .unwrap();
-    missing_key.utxo_accumulator = None;
     assert_failure_is_atomic(missing_key.clone(), deletion.clone());
     assert_failure_is_atomic(
         missing_key,
@@ -256,10 +245,6 @@ fn utxo_preparation_failures_leave_all_fields_and_journal_unchanged() {
         .insert(owner.clone(), Amount::from_satoshis(6))
         .unwrap();
     assert_failure_is_atomic(insufficient_balance, deletion.clone());
-
-    let mut malformed_commitment = canonical.clone();
-    malformed_commitment.utxo_accumulator = Some("invalid".to_owned());
-    assert_failure_is_atomic(malformed_commitment, deletion.clone());
 
     let mut replacement = original.clone();
     replacement.address = other.clone();
@@ -408,7 +393,6 @@ fn zero_token_effect_is_rejected_and_absent_balance_rollback_is_exact() {
         vec![(1, 5)]
     );
     assert!(state.account_token_page(&owner, 1, 20).unwrap().is_empty());
-    let base = state.clone();
     assert_failure_is_atomic(
         state.clone(),
         StateEffect::TokenBalance {
@@ -418,7 +402,7 @@ fn zero_token_effect_is_rejected_and_absent_balance_rollback_is_exact() {
             after: Some(0),
         },
     );
-    let base_hash = state.state_hash().unwrap();
+    let base = state.clone();
     let mut transition = StateTransition::default();
     transition
         .preview(&mut state, |state, transition| {
@@ -434,10 +418,7 @@ fn zero_token_effect_is_rejected_and_absent_balance_rollback_is_exact() {
             assert!(state.tokens.balances.is_empty()?);
             assert!(state.account_token_page(&owner, 0, 20)?.is_empty());
             state.validate_materialization()?;
-            assert_eq!(
-                transition.state_hash_after(&base_hash)?,
-                state.state_hash()?
-            );
+            assert_eq!(transition.state_hash_after(&base)?, state.state_hash()?);
             Ok(())
         })
         .unwrap();

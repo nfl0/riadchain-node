@@ -1,7 +1,5 @@
 //! Immutable execution view of a committed chain snapshot.
 
-#[cfg(test)]
-use crate::block::BlockHeader;
 use crate::pb;
 use crate::rpc_types::RpcError;
 use crate::state::{ContractReadState, ContractValue};
@@ -16,25 +14,6 @@ pub(crate) struct ContractReadSnapshot {
 }
 
 impl ContractReadSnapshot {
-    #[cfg(test)]
-    pub(crate) fn new(
-        state: ContractReadState,
-        vm: CharlieVm,
-        chain_context: VmChainContext,
-        tip: BlockHeader,
-    ) -> Self {
-        let anchor = pb::ReadAnchor {
-            chain_id: chain_context.chain_id.to_string(),
-            genesis_hash: chain_context.genesis_hash.to_string(),
-            block_index: tip.index,
-            block_hash: tip.hash.to_string(),
-            state_hash: tip.state_hash.to_string(),
-            protocol_version: tip.protocol_version,
-            timestamp_ms: tip.timestamp_ms,
-        };
-        Self::with_anchor(state, vm, chain_context, anchor)
-    }
-
     pub(crate) fn with_anchor(
         state: ContractReadState,
         vm: CharlieVm,

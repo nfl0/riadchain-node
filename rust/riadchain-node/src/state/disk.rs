@@ -37,6 +37,7 @@ macro_rules! tables {
 
 #[derive(Serialize, Deserialize)]
 struct StateHeader {
+    // These reserved fields are null in every signed-network checkpoint.
     utxo_accumulator: Option<String>,
     confirmed_transactions_accumulator: Option<String>,
     next_token_id: u128,
@@ -92,11 +93,11 @@ impl ChainState {
     }
 
     /// Stream a checkpoint without copying whole maps or limiting total state size.
-    pub(crate) fn write_checkpoint_state<W: Write>(&self, writer: &mut W) -> Result<()> {
+    fn write_checkpoint_state<W: Write>(&self, writer: &mut W) -> Result<()> {
         crate::memory::check_headroom()?;
         let header = StateHeader {
-            utxo_accumulator: self.utxo_accumulator.clone(),
-            confirmed_transactions_accumulator: self.confirmed_transactions_accumulator.clone(),
+            utxo_accumulator: None,
+            confirmed_transactions_accumulator: None,
             next_token_id: self.tokens.next_token_id,
             protocol_params: self.protocol_params.clone(),
             active_protocol_version: self.active_protocol_version,
@@ -128,12 +129,15 @@ impl ChainState {
     }
 
     /// Load each bounded record directly into a new private database.
-    pub(crate) fn read_checkpoint_state<R: Read>(
-        reader: &mut R,
-        parent: Option<&Path>,
-    ) -> Result<Self> {
+    fn read_checkpoint_state<R: Read>(reader: &mut R, parent: Option<&Path>) -> Result<Self> {
         let header: StateHeader = read_record(reader)?
             .ok_or_else(|| NodeError::Storage("missing checkpoint state header".to_owned()))?;
+        if header.utxo_accumulator.is_some() || header.confirmed_transactions_accumulator.is_some()
+        {
+            return Err(NodeError::Storage(
+                "invalid reserved fields in checkpoint state header".into(),
+            ));
+        }
         header.protocol_params.validate()?;
         let database = StateDatabase::new(parent)?;
         let mut importer = database.begin_import()?;
@@ -156,8 +160,6 @@ impl ChainState {
         }
         let snapshot = importer.finish()?;
         let mut state = Self::new(header.protocol_params)?;
-        state.utxo_accumulator = header.utxo_accumulator;
-        state.confirmed_transactions_accumulator = header.confirmed_transactions_accumulator;
         state.tokens.next_token_id = header.next_token_id;
         state.active_protocol_version = header.active_protocol_version;
         state.height = header.height;
@@ -180,12 +182,6 @@ impl ChainState {
         check: &impl Fn() -> Result<()>,
     ) -> Result<Self> {
         let mut state = Self::read_checkpoint_state(reader, Some(parent))?;
-        if state.utxo_accumulator.is_some() || state.confirmed_transactions_accumulator.is_some() {
-            return Err(NodeError::Storage(
-                "invalid curve commitment in PQ checkpoint".into(),
-            ));
-        }
-        state.pq_state_tree = true;
         while let Some(id) = read_record::<_, TransactionId>(reader)? {
             if !state.confirmed_transactions.insert(id)? {
                 return Err(NodeError::Storage(

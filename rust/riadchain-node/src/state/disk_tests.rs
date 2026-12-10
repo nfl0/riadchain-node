@@ -205,7 +205,7 @@ fn native_and_memory_transitions_match_and_keep_old_snapshots_immutable() {
             after: Some(3),
         },
     ];
-    let expected = ChainState::state_hash_after_effects(&before, &changes).unwrap();
+    let expected = memory.state_hash_after_effects(&changes).unwrap();
     for state in [&mut memory, &mut native] {
         let mut transition = StateTransition::default();
         for effect in &changes {
@@ -272,21 +272,17 @@ fn streaming_checkpoint_roundtrip_restores_every_authoritative_table_and_views()
     let mut original = populated_state();
     original.enable_disk_state(Some(directory.path())).unwrap();
     let expected = original.state_hash().unwrap();
-    let snapshot = original.checkpoint_snapshot();
     let path = directory.path().join("state.records");
     {
         let mut writer = BufWriter::new(File::create(&path).unwrap());
-        snapshot.write_checkpoint_state(&mut writer).unwrap();
+        original.write_pq_checkpoint_state(&mut writer).unwrap();
         writer.flush().unwrap();
     }
     let mut reader = BufReader::new(File::open(&path).unwrap());
     let mut restored =
-        ChainState::read_checkpoint_state(&mut reader, Some(directory.path())).unwrap();
+        ChainState::read_pq_checkpoint_state(&mut reader, directory.path(), &|| Ok(())).unwrap();
     assert!(restored.utxos.database().is_some());
     assert!(!restored.derived_views.complete);
-    restored
-        .hydrate_confirmed_transactions(|visit| visit(id(1)))
-        .unwrap();
     restored
         .validate_authoritative_internal_consistency()
         .unwrap();

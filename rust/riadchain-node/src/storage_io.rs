@@ -106,10 +106,6 @@ impl DataDirLock {
     }
 }
 
-/// Room for durable fork evidence's bounded fields in pretty JSON.
-#[cfg(test)]
-pub(crate) const MAX_FORK_EVIDENCE_BYTES: u64 = 4096;
-
 /// Check whether a directory entry exists, including a dangling symbolic link.
 pub(crate) fn path_entry_exists(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
@@ -177,21 +173,6 @@ pub(crate) fn create_dir_all_durable(path: impl AsRef<Path>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn maximum_pretty_fork_evidence_fits_the_shared_byte_limit() {
-        let hash = crate::types::BlockHash::parse("ab".repeat(33)).unwrap();
-        let evidence = crate::node::EquivocationEvidence {
-            height: u64::MAX,
-            parent_hash: hash.clone(),
-            validator_address: crate::types::Address::parse(format!("0x{}", "ab".repeat(20)))
-                .unwrap(),
-            canonical_hash: hash.clone(),
-            conflicting_hash: crate::types::BlockHash::parse("cd".repeat(33)).unwrap(),
-        };
-        let bytes = serde_json::to_vec_pretty(&evidence).unwrap();
-        assert!(bytes.len() as u64 <= MAX_FORK_EVIDENCE_BYTES);
-    }
 
     #[test]
     fn bounded_regular_reads_accept_the_exact_limit_and_preserve_rejected_files() {

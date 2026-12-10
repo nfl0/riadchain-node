@@ -1,21 +1,19 @@
-use crate::block::{Block, FileAvailability, SuccessionProof};
-use crate::canonical::{
-    calculate_block_hash, calculate_transaction_id, keccak256_hex, verify_block_hash,
-    verify_transaction_id,
-};
+use crate::block::Block;
+#[cfg(test)]
+use crate::canonical::calculate_transaction_id;
+use crate::canonical::keccak256_hex;
 use crate::consensus;
 use crate::error::{NodeError, Result};
 use crate::protocol::ProtocolParams;
-use crate::protocol_version::{INITIAL_PROTOCOL_VERSION, ProtocolRules, ProtocolUpgradeSchedule};
+use crate::protocol_version::ProtocolRules;
 use crate::state::{
-    ChainState, ContractEvent, ContractRecord, DeviceCapability, FileRecord,
-    MAX_PRODUCTION_SIGNERS, ScheduledCall, UtxoKey, is_canonical_production_account,
+    ChainState, ContractEvent, ContractRecord, DeviceCapability, FileRecord, ScheduledCall, UtxoKey,
 };
 use crate::transaction::{
     ContractAuthorityUpdate, ContractPayload, Transaction, TransactionPayload, TransactionType,
     TxInput, TxOutput,
 };
-use crate::transition::{BlockTransition, StateEffect, StateTransition};
+use crate::transition::{StateEffect, StateTransition};
 use crate::types::{
     Address, Amount, BlockHash, ChainId, Height, PQ_PRODUCTION_SIGNER_SYSTEM_CONTRACT_ADDRESS,
     PQ_REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS, TransactionId, pq_contract_address,
@@ -72,56 +70,14 @@ pub trait SignatureVerifier: Clone + Send + Sync + 'static {
             "signature verifier does not support capability signatures".to_owned(),
         ))
     }
-
-    /// Whether the caller verifies the fresh PQ account authority envelope.
-    fn supports_pq_account_authority(&self) -> bool {
-        false
-    }
-
-    /// Verify a block validator signature.
-    fn verify_block(&self, block: &Block, signing_payload: &[u8]) -> Result<()>;
-
-    /// Verify block signing authority without changing the signed owner payload.
-    fn verify_block_as(
-        &self,
-        block: &Block,
-        signing_payload: &[u8],
-        expected_signer: &Address,
-    ) -> Result<()> {
-        let mut attestation = block.clone();
-        attestation.validator_address = expected_signer.clone();
-        self.verify_block(&attestation, signing_payload)
-    }
-}
-
-/// Production-safe default verifier that rejects all signatures until a real
-/// cryptographic verifier is wired in by the binary or embedding application.
-#[derive(Clone, Debug, Default)]
-pub struct RejectAllSignatureVerifier;
-
-impl SignatureVerifier for RejectAllSignatureVerifier {
-    fn verify_transaction_input(
-        &self,
-        _tx: &Transaction,
-        _input_index: usize,
-        _signing_payload: &[u8],
-    ) -> Result<()> {
-        Err(NodeError::Signature(
-            "no transaction signature verifier configured".to_owned(),
-        ))
-    }
-
-    fn verify_block(&self, _block: &Block, _signing_payload: &[u8]) -> Result<()> {
-        Err(NodeError::Signature(
-            "no block signature verifier configured".to_owned(),
-        ))
-    }
 }
 
 /// Test-only verifier that accepts every non-empty signature.
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct NonEmptySignatureVerifier;
 
+#[cfg(test)]
 impl SignatureVerifier for NonEmptySignatureVerifier {
     fn verify_transaction_input(
         &self,
@@ -138,13 +94,6 @@ impl SignatureVerifier for NonEmptySignatureVerifier {
             return Err(NodeError::Signature(
                 "empty transaction signature".to_owned(),
             ));
-        }
-        Ok(())
-    }
-
-    fn verify_block(&self, block: &Block, _signing_payload: &[u8]) -> Result<()> {
-        if block.validator_signature.is_empty() {
-            return Err(NodeError::Signature("empty block signature".to_owned()));
         }
         Ok(())
     }
@@ -226,13 +175,6 @@ const MAX_PENDING_CONTRACT_SCHEDULES_PER_CREATOR: usize = 256;
 const MAX_ACTIVE_DEVICE_CAPABILITIES: usize = 100_000;
 const MAX_ACTIVE_DEVICE_CAPABILITIES_PER_OWNER: usize = 256;
 
-/// Reserved address of the native validator reward vault.
-pub const REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS: &str = "0x0000000000000000000000000000000000001001";
-
-/// Reserved account-owned operational block-signing interface.
-pub const PRODUCTION_SIGNER_SYSTEM_CONTRACT_ADDRESS: &str =
-    "0x0000000000000000000000000000000000001002";
-
 fn reward_claim_amount(tx: &Transaction) -> Result<Option<Amount>> {
     let TransactionPayload::Contract(ContractPayload::Call {
         contract_address,
@@ -243,10 +185,7 @@ fn reward_claim_amount(tx: &Transaction) -> Result<Option<Amount>> {
     else {
         return Ok(None);
     };
-    if !matches!(
-        contract_address.as_str(),
-        REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS | PQ_REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS
-    ) {
+    if contract_address.as_str() != PQ_REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS {
         return Ok(None);
     }
     if method != "claim" {
@@ -392,49 +331,10 @@ fn consume_capability_authorization(
     )
 }
 
-/// Options used when assembling a candidate block.
-#[derive(Clone, Debug, Default)]
-pub struct BlockBuildOptions {
-    /// Optional public key to include in the block header.
-    pub validator_public_key: Option<String>,
-    /// Whether the block replaces the previous validator.
-    pub is_succession: bool,
-    /// Optional stake proof for validator succession.
-    pub succession_proof: Option<SuccessionProof>,
-}
-
-/// Typed rollback restores values. Native previews also restore the original
-/// small overlays, so inverse effects cannot leave accumulating tombstones.
-fn restore_preview_overlay<T>(
-    state: &mut ChainState,
-    operation: impl FnOnce(&mut ChainState) -> Result<T>,
-) -> Result<T> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        struct Restore<'a> {
-            state: &'a mut ChainState,
-            snapshot: Option<ChainState>,
-        }
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                if let Some(snapshot) = self.snapshot.take() {
-                    *self.state = snapshot;
-                }
-            }
-        }
-        let snapshot = state.is_disk_backed().then(|| state.clone());
-        let restore = Restore { state, snapshot };
-        operation(&mut *restore.state)
-    }
-    #[cfg(target_arch = "wasm32")]
-    operation(state)
-}
-
 /// Deterministic transaction and block state-transition engine.
 #[derive(Clone)]
 pub struct TransactionExecutor<V> {
     verifier: V,
-    protocol_schedule: ProtocolUpgradeSchedule,
     program_cache: ProgramCache,
     chain_context: Option<VmChainContext>,
 }
@@ -446,29 +346,7 @@ pub fn derive_contract_deployment_address(
     salt: &str,
     upgradeable: bool,
 ) -> Result<Address> {
-    if deployer.is_pq() {
-        return pq_contract_address(deployer, code, salt, upgradeable);
-    }
-    if salt.is_empty() {
-        return Err(NodeError::consensus("invalid deploy salt"));
-    }
-    let address_seed = if upgradeable {
-        format!(
-            "riadchain:deploy-upgradeable:v1:{}:{}",
-            deployer.as_str().to_lowercase(),
-            salt
-        )
-    } else {
-        let code_hash = crate::canonical::keccak256_hex(code.as_bytes());
-        format!(
-            "riadchain:deploy:v1:{}:{}:{}",
-            deployer.as_str().to_lowercase(),
-            salt,
-            code_hash
-        )
-    };
-    let hash = crate::canonical::keccak256_hex(address_seed.as_bytes());
-    Address::parse(format!("0xc0{}", &hash[26..64]))
+    pq_contract_address(deployer, code, salt, upgradeable)
 }
 
 impl<V: SignatureVerifier> TransactionExecutor<V> {
@@ -476,29 +354,9 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
     pub fn new(verifier: V) -> Self {
         Self {
             verifier,
-            protocol_schedule: ProtocolUpgradeSchedule::default(),
             program_cache: ProgramCache::default(),
             chain_context: None,
         }
-    }
-
-    /// Create an executor with a validated participant-agreed activation schedule.
-    pub fn with_protocol_schedule(
-        verifier: V,
-        protocol_schedule: ProtocolUpgradeSchedule,
-    ) -> Result<Self> {
-        protocol_schedule.validate()?;
-        Ok(Self {
-            verifier,
-            protocol_schedule,
-            program_cache: ProgramCache::default(),
-            chain_context: None,
-        })
-    }
-
-    /// Return the locally configured consensus activation schedule.
-    pub fn protocol_schedule(&self) -> &ProtocolUpgradeSchedule {
-        &self.protocol_schedule
     }
 
     pub(crate) fn bind_chain_context(&mut self, chain_id: ChainId, genesis_hash: BlockHash) {
@@ -514,75 +372,6 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
 
     pub(crate) fn vm(&self, limits: crate::protocol::VmLimits, rules: ProtocolRules) -> CharlieVm {
         CharlieVm::with_cache(limits, self.program_cache.clone(), rules)
-    }
-
-    /// Resolve rules before creating an operation; installing software is not activation.
-    pub(crate) fn rules_at(&self, height: Height) -> Result<ProtocolRules> {
-        self.protocol_schedule.ensure_supported_at(height)
-    }
-
-    fn validate_protocol_state(&self, state: &ChainState) -> Result<()> {
-        let expected = self.protocol_schedule.version_at(state.height());
-        if state.active_protocol_version() != expected {
-            return Err(NodeError::consensus(format!(
-                "state protocol version mismatch at height {}: expected {}, got {}",
-                state.height(),
-                expected,
-                state.active_protocol_version()
-            )));
-        }
-        self.protocol_schedule.ensure_supported_at(state.height())?;
-        Ok(())
-    }
-
-    fn validate_block_protocol(
-        &self,
-        state: &ChainState,
-        previous: &Block,
-        block: &Block,
-    ) -> Result<ProtocolRules> {
-        self.protocol_schedule
-            .validate_block_version(block.index, block.protocol_version)?;
-        self.validate_previous_protocol(state, previous)?;
-        self.rules_at(block.index)
-    }
-
-    fn validate_previous_protocol(&self, state: &ChainState, previous: &Block) -> Result<()> {
-        self.validate_protocol_state(state)?;
-        if state.height() != previous.index {
-            return Err(NodeError::consensus(
-                "previous block height disagrees with execution state",
-            ));
-        }
-        if previous.protocol_version != self.protocol_schedule.version_at(previous.index)
-            || previous.protocol_version != state.active_protocol_version()
-        {
-            return Err(NodeError::consensus(
-                "previous block protocol version disagrees with state and local schedule",
-            ));
-        }
-        Ok(())
-    }
-
-    fn begin_block_transition(
-        &self,
-        state: &mut ChainState,
-        transition: &mut StateTransition,
-        height: Height,
-        rules: ProtocolRules,
-    ) -> Result<()> {
-        self.validate_protocol_state(state)?;
-        let protocol_version = rules.version();
-        if state.active_protocol_version() != protocol_version {
-            transition.apply(
-                state,
-                StateEffect::ActiveProtocolVersion {
-                    before: state.active_protocol_version(),
-                    after: protocol_version,
-                },
-            )?;
-        }
-        Self::prune_expired_capabilities(state, transition, height)
     }
 
     fn prune_expired_capabilities(
@@ -612,769 +401,6 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
         Ok(())
     }
 
-    /// Verify only the canonical hash and validator signature of a block.
-    ///
-    /// This narrow check is used to authenticate same-parent conflict evidence
-    /// without replaying a block against the current canonical state.
-    pub(crate) fn verify_block_attestation(&self, block: &Block) -> Result<()> {
-        self.verify_block_attestation_as(block, &block.validator_address)
-    }
-
-    /// Authenticate historical block evidence against its resolved pre-block signer.
-    pub(crate) fn verify_block_attestation_as(
-        &self,
-        block: &Block,
-        expected_signer: &Address,
-    ) -> Result<()> {
-        verify_block_hash(block)?;
-        self.verifier
-            .verify_block_as(block, block.hash.as_str().as_bytes(), expected_signer)
-    }
-
-    fn verify_production_signature(
-        &self,
-        block: &Block,
-        production_signer: Option<Address>,
-    ) -> Result<()> {
-        let owner_result = self.verifier.verify_block_as(
-            block,
-            block.hash.as_str().as_bytes(),
-            &block.validator_address,
-        );
-        if owner_result.is_ok() {
-            return owner_result;
-        }
-        match production_signer {
-            Some(signer) => {
-                self.verifier
-                    .verify_block_as(block, block.hash.as_str().as_bytes(), &signer)
-            }
-            None => owner_result,
-        }
-    }
-
-    /// Gas reserved for the deterministic scheduled-call prefix of a block.
-    pub(crate) fn next_block_gas_allocation(
-        &self,
-        state: &ChainState,
-        block_height: Height,
-    ) -> Result<(u64, u64)> {
-        self.validate_protocol_state(state)?;
-        self.protocol_schedule.ensure_supported_at(block_height)?;
-        let params = state.protocol_params();
-        let block_gas_limit = params.gas_schedule.block_gas_limit;
-        let scheduled = scheduled_declared_gas_at_height(state, block_height, block_gas_limit)?;
-        Ok((scheduled, block_gas_limit))
-    }
-
-    /// Validate stateful transaction admission without mutating live state.
-    pub fn validate_for_mempool(
-        &self,
-        state: &ChainState,
-        tx: &Transaction,
-        block_height: Height,
-        chain_id: &ChainId,
-    ) -> Result<()> {
-        self.validate_protocol_state(state)?;
-        let rules = self.rules_at(block_height)?;
-        let params = state.protocol_params();
-        if tx.chain_id != *chain_id {
-            return Err(NodeError::Mempool(
-                "transaction chain id mismatch".to_owned(),
-            ));
-        }
-        if tx.tx_type == TransactionType::Coinbase {
-            return Err(NodeError::Mempool(
-                "coinbase cannot enter the mempool".to_owned(),
-            ));
-        }
-        if state.is_transaction_confirmed(&tx.id)? {
-            return Err(NodeError::Mempool(
-                "transaction already confirmed".to_owned(),
-            ));
-        }
-        if tx.expiry_height.is_some_and(|expiry| block_height > expiry) {
-            return Err(NodeError::Mempool("transaction expired".to_owned()));
-        }
-        tx.validate_address_namespace(state.uses_post_quantum_addresses())?;
-        rules.validate_transaction_shape(tx, params)?;
-        if let TransactionPayload::File(file) = &tx.payload {
-            rules.validate_file_payload(file, params)?;
-        }
-        let delegated_signer = validate_capability_authorization(state, tx, block_height)?;
-        if tx.tx_type == TransactionType::Contract
-            && delegated_signer.is_none()
-            && tx.single_signer().is_none()
-        {
-            return Err(NodeError::Mempool(
-                "contract transaction requires exactly one authenticated sender".to_owned(),
-            ));
-        }
-        let signing_id = tx.id.to_string();
-        let signing_payload = signing_id.as_bytes();
-        if let Some(delegate) = delegated_signer.as_ref() {
-            self.verifier
-                .verify_capability_signature(tx, signing_payload, delegate)?;
-        }
-
-        let mut seen_inputs = BTreeSet::new();
-        let mut input_sum = Amount::ZERO;
-        for (index, input) in tx.inputs.iter().enumerate() {
-            if !seen_inputs.insert((input.tx_id.clone(), input.output_index)) {
-                return Err(NodeError::Mempool(
-                    "duplicate input in transaction".to_owned(),
-                ));
-            }
-            if input.address.is_contract() {
-                return Err(NodeError::Mempool(
-                    "reserved contract address cannot sign transactions".to_owned(),
-                ));
-            }
-            if let Some(delegate) = delegated_signer.as_ref() {
-                self.verifier
-                    .verify_transaction_input_as(tx, index, signing_payload, delegate)?;
-            } else {
-                self.verifier
-                    .verify_transaction_input(tx, index, signing_payload)?;
-            }
-            let key = UtxoKey {
-                tx_id: input.tx_id.clone(),
-                output_index: input.output_index,
-            };
-            let utxo = state
-                .utxo(&key)?
-                .ok_or_else(|| NodeError::Mempool(format!("missing UTXO {key:?}")))?;
-            if utxo.address != input.address {
-                return Err(NodeError::Mempool(
-                    "input address does not own UTXO".to_owned(),
-                ));
-            }
-            input_sum = input_sum.checked_add(utxo.amount)?;
-        }
-        let output_sum = tx.outputs.iter().try_fold(Amount::ZERO, |sum, output| {
-            sum.checked_add(output.amount_satoshis)
-        })?;
-        let fee = consensus::calculate_required_fee(tx, params)?;
-        let attached_value = match &tx.payload {
-            TransactionPayload::Contract(ContractPayload::Call { value_satoshis, .. }) => {
-                *value_satoshis
-            }
-            TransactionPayload::Contract(ContractPayload::GrantCapability {
-                fee_budget_satoshis,
-                ..
-            }) => *fee_budget_satoshis,
-            TransactionPayload::Contract(ContractPayload::TopUpCapability {
-                amount_satoshis,
-                ..
-            }) => *amount_satoshis,
-            _ => Amount::ZERO,
-        };
-        let required = output_sum.checked_add(fee)?.checked_add(attached_value)?;
-        if delegated_signer.is_some() {
-            let authorization = tx
-                .capability_authorization()
-                .expect("validated authorization");
-            let capability = state
-                .device_capabilities()
-                .get(&authorization.capability_id)?
-                .expect("validated capability");
-            if capability.fee_balance_satoshis < fee {
-                return Err(NodeError::Mempool(
-                    "capability fee vault exhausted".to_owned(),
-                ));
-            }
-        } else if input_sum < required {
-            return Err(NodeError::Mempool(
-                "input amount below outputs, attached value, and required fee".to_owned(),
-            ));
-        }
-        if let TransactionPayload::Contract(ContractPayload::TopUpCapability {
-            capability_id,
-            amount_satoshis,
-        }) = &tx.payload
-        {
-            let owner = tx.single_signer().ok_or_else(|| {
-                NodeError::Mempool("capability top-up requires one household owner".to_owned())
-            })?;
-            let capability = state
-                .device_capabilities()
-                .get(capability_id)?
-                .ok_or_else(|| NodeError::Mempool("unknown device capability".to_owned()))?;
-            if amount_satoshis.is_zero() {
-                return Err(NodeError::Mempool(
-                    "capability top-up must be positive".to_owned(),
-                ));
-            }
-            if &capability.owner != owner {
-                return Err(NodeError::Mempool(
-                    "unauthorized capability top-up".to_owned(),
-                ));
-            }
-            if capability.revoked || capability.expires_at_height <= block_height {
-                return Err(NodeError::Mempool("capability is not active".to_owned()));
-            }
-            capability
-                .fee_balance_satoshis
-                .checked_add(*amount_satoshis)
-                .map_err(|error| NodeError::Mempool(error.to_string()))?;
-        }
-        Ok(())
-    }
-
-    /// Construct the trusted genesis allocation outside normal block execution.
-    pub(crate) fn apply_genesis_allocations(
-        &self,
-        state: &mut ChainState,
-        chain_id: &ChainId,
-        allocations: Vec<TxOutput>,
-        timestamp_ms: u64,
-        validator: &Address,
-        production_signers: &BTreeMap<Address, Address>,
-    ) -> Result<Block> {
-        if validator.is_contract() || validator.is_pq() {
-            return Err(NodeError::consensus(
-                "classical genesis validator must use a classical account address",
-            ));
-        }
-        if production_signers.len() > MAX_PRODUCTION_SIGNERS
-            || production_signers.iter().any(|(owner, signer)| {
-                !is_canonical_production_account(owner)
-                    || !is_canonical_production_account(signer)
-                    || owner.is_pq()
-                    || signer.is_pq()
-                    || owner == signer
-            })
-        {
-            return Err(NodeError::consensus("invalid genesis production signers"));
-        }
-        let mut tx = Transaction {
-            id: TransactionId::parse("0".repeat(64))?,
-            chain_id: chain_id.clone(),
-            tx_type: TransactionType::Coinbase,
-            inputs: Vec::new(),
-            outputs: allocations,
-            payload: TransactionPayload::Coinbase,
-            timestamp_ms,
-            expiry_height: None,
-            gas_limit: None,
-        };
-        tx.id = TransactionId::parse(calculate_transaction_id(&tx)?)?;
-        state.initialize_genesis(&tx.id, &tx.outputs)?;
-        let mut transition = StateTransition::default();
-        for (owner, signer) in production_signers {
-            transition.apply(
-                state,
-                StateEffect::ProductionSigner {
-                    owner: owner.clone(),
-                    before: None,
-                    after: Some(signer.clone()),
-                },
-            )?;
-        }
-        let state_hash = state.state_hash()?;
-        let zero_hash = BlockHash::parse("0".repeat(64))?;
-        let mut block = Block {
-            index: 0,
-            protocol_version: INITIAL_PROTOCOL_VERSION,
-            chain_id: chain_id.clone(),
-            timestamp_ms,
-            transactions: vec![tx],
-            file_availability: Vec::new(),
-            previous_hash: zero_hash.clone(),
-            state_hash,
-            hash: zero_hash,
-            validator_public_key: None,
-            validator_address: validator.clone(),
-            validator_signature: "genesis".to_owned(),
-            is_succession: false,
-            succession_proof: None,
-        };
-        block.hash = BlockHash::parse(calculate_block_hash(&block)?)?;
-        Ok(block)
-    }
-
-    /// Apply a fully formed block to state after validating continuity.
-    pub fn validate_and_apply_block(
-        &self,
-        state: &ChainState,
-        previous: &Block,
-        block: &Block,
-    ) -> Result<(ChainState, BlockReceipt)> {
-        self.validate_block_protocol(state, previous, block)?;
-        let mut next = state.clone();
-        next.ensure_execution_materialization()?;
-        let mut transition = StateTransition::default();
-        let receipt =
-            self.validate_and_apply_block_in_place(&mut next, previous, block, &mut transition)?;
-        Ok((next, receipt))
-    }
-
-    /// Validate a block against live state, then restore the base and return its small delta.
-    pub(crate) fn validate_block_transition(
-        &self,
-        state: &mut ChainState,
-        previous: &Block,
-        block: &Block,
-    ) -> Result<(BlockTransition, BlockReceipt)> {
-        self.validate_block_protocol(state, previous, block)?;
-        state.require_execution_materialization()?;
-        let mut transition = StateTransition::default();
-        let receipt = restore_preview_overlay(state, |state| {
-            transition.preview(state, |state, transition| {
-                let receipt =
-                    self.validate_and_apply_block_in_place(state, previous, block, transition)?;
-                Ok(receipt)
-            })
-        })?;
-        let block_transition = BlockTransition::new(transition, block.state_hash.clone());
-        Ok((block_transition, receipt))
-    }
-
-    fn validate_and_apply_block_in_place(
-        &self,
-        next: &mut ChainState,
-        previous: &Block,
-        block: &Block,
-        transition: &mut StateTransition,
-    ) -> Result<BlockReceipt> {
-        let rules = self.validate_block_protocol(next, previous, block)?;
-        if block.validator_address.is_contract() || block.validator_address.is_pq() {
-            return Err(NodeError::consensus(
-                "classical block validator must use a classical account address",
-            ));
-        }
-        #[cfg(test)]
-        let verify_incremental_commitment = next.state_hash()? == previous.state_hash;
-        let effective_params = next.protocol_params().clone();
-        consensus::validate_validator_succession(next, previous, block, &effective_params)?;
-        self.begin_block_transition(next, transition, block.index, rules)?;
-        let params = next.protocol_params().clone();
-        consensus::validate_block_shell(previous, block, &params)?;
-        verify_block_hash(block)?;
-        self.verify_production_signature(block, next.production_signer(&block.validator_address)?)?;
-        consensus::validate_block_limits(block, &params)?;
-
-        let mut seen_tx_ids = BTreeSet::new();
-        for tx in &block.transactions {
-            if tx.chain_id != block.chain_id {
-                return Err(NodeError::consensus("transaction chain id mismatch"));
-            }
-            verify_transaction_id(tx)?;
-            if !seen_tx_ids.insert(tx.id.clone()) {
-                return Err(NodeError::consensus("duplicate transaction id in block"));
-            }
-        }
-
-        let coinbase = block
-            .transactions
-            .first()
-            .ok_or_else(|| NodeError::consensus("non-genesis block must contain coinbase"))?;
-        if coinbase.tx_type != TransactionType::Coinbase {
-            return Err(NodeError::consensus("coinbase transaction must be first"));
-        }
-        if block
-            .transactions
-            .iter()
-            .skip(1)
-            .any(|tx| tx.tx_type == TransactionType::Coinbase)
-        {
-            return Err(NodeError::consensus(
-                "block contains multiple coinbase transactions",
-            ));
-        }
-
-        let mut receipts = Vec::new();
-        let mut total_fees = Amount::ZERO;
-        let (scheduled_receipts, scheduled_declared_gas) = self.execute_due_scheduled_calls(
-            next,
-            transition,
-            block.index,
-            block.timestamp_ms,
-            params.gas_schedule.block_gas_limit,
-            rules,
-        )?;
-        let mut block_gas = scheduled_receipts.iter().try_fold(0_u64, |sum, receipt| {
-            sum.checked_add(receipt.gas_used)
-                .ok_or_else(|| NodeError::consensus("block gas overflow"))
-        })?;
-        receipts.extend(scheduled_receipts);
-        let file_tx_count = block
-            .transactions
-            .iter()
-            .filter(|tx| tx.tx_type == TransactionType::File)
-            .count();
-        consensus::validate_file_availability(block, file_tx_count, &params)?;
-        validate_declared_block_gas_with_reserved(
-            block.transactions.iter().skip(1),
-            &params,
-            scheduled_declared_gas,
-        )?;
-
-        for tx in block.transactions.iter().skip(1) {
-            let receipt =
-                self.apply_non_coinbase(next, transition, tx, block.index, &block.chain_id, rules)?;
-            block_gas = block_gas
-                .checked_add(receipt.gas_used)
-                .ok_or_else(|| NodeError::consensus("block gas overflow"))?;
-            if block_gas > params.gas_schedule.block_gas_limit {
-                return Err(NodeError::consensus("block gas limit exceeded"));
-            }
-            total_fees = total_fees.checked_add(receipt.fee_charged)?;
-            receipts.push(receipt);
-        }
-
-        self.apply_and_validate_coinbase(next, transition, coinbase, block, total_fees, &params)?;
-        receipts.insert(
-            0,
-            ExecutionReceipt {
-                tx_id: coinbase.id.clone(),
-                success: true,
-                gas_used: 0,
-                fee_charged: Amount::ZERO,
-                gas_refund: Amount::ZERO,
-                error: None,
-                events: Vec::new(),
-                call_tree: Vec::new(),
-            },
-        );
-        let previous_height = next.height();
-        transition.apply(
-            next,
-            StateEffect::Height {
-                before: previous_height,
-                after: block.index,
-            },
-        )?;
-        let computed_state_hash = transition.state_hash_after(&previous.state_hash)?;
-        #[cfg(test)]
-        if verify_incremental_commitment && next.state_hash()? != computed_state_hash {
-            return Err(NodeError::consensus(
-                "incremental state commitment diverged from full recomputation",
-            ));
-        }
-        if computed_state_hash != block.state_hash {
-            return Err(NodeError::consensus(format!(
-                "state hash mismatch: expected {}, got {}",
-                computed_state_hash, block.state_hash
-            )));
-        }
-
-        Ok(BlockReceipt {
-            block_index: block.index,
-            block_hash: block.hash.clone(),
-            receipts,
-            total_fees,
-        })
-    }
-
-    /// Validate a locally executed block without replaying its transactions.
-    pub(crate) fn validate_built_block(
-        &self,
-        state: &ChainState,
-        previous: &Block,
-        block: &Block,
-    ) -> Result<()> {
-        self.validate_block_protocol(state, previous, block)?;
-        if block.validator_address.is_contract() || block.validator_address.is_pq() {
-            return Err(NodeError::consensus(
-                "classical block validator must use a classical account address",
-            ));
-        }
-        let params = state.protocol_params().clone();
-        consensus::validate_block_shell(previous, block, &params)?;
-        consensus::validate_validator_succession(state, previous, block, &params)?;
-        verify_block_hash(block)?;
-        self.verify_production_signature(
-            block,
-            state.production_signer(&block.validator_address)?,
-        )?;
-        consensus::validate_block_limits(block, &params)?;
-        let scheduled_declared_gas = scheduled_declared_gas_at_height(
-            state,
-            block.index,
-            params.gas_schedule.block_gas_limit,
-        )?;
-        validate_declared_block_gas_with_reserved(
-            block.transactions.iter().skip(1),
-            &params,
-            scheduled_declared_gas,
-        )?;
-        Ok(())
-    }
-
-    /// Execute non-coinbase transactions against a temporary state and build a block.
-    pub fn build_block(
-        &self,
-        state: &ChainState,
-        previous: &Block,
-        chain_id: &ChainId,
-        validator_address: &Address,
-        timestamp_ms: u64,
-        transactions: Vec<Transaction>,
-    ) -> Result<(Block, ChainState, BlockReceipt)> {
-        self.build_block_with_options(
-            state,
-            previous,
-            chain_id,
-            validator_address,
-            timestamp_ms,
-            transactions,
-            BlockBuildOptions::default(),
-        )
-    }
-
-    /// Execute non-coinbase transactions and build a block with explicit header options.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_block_with_options(
-        &self,
-        state: &ChainState,
-        previous: &Block,
-        chain_id: &ChainId,
-        validator_address: &Address,
-        timestamp_ms: u64,
-        transactions: Vec<Transaction>,
-        options: BlockBuildOptions,
-    ) -> Result<(Block, ChainState, BlockReceipt)> {
-        self.validate_previous_protocol(state, previous)?;
-        let height = previous
-            .index
-            .checked_add(1)
-            .ok_or_else(|| NodeError::consensus("block height overflow"))?;
-        self.protocol_schedule.ensure_supported_at(height)?;
-        let mut next = state.clone();
-        next.ensure_execution_materialization()?;
-        let mut transition = StateTransition::default();
-        let (block, receipt) = self.build_block_in_place(
-            &mut next,
-            previous,
-            chain_id,
-            validator_address,
-            timestamp_ms,
-            transactions,
-            options,
-            &mut transition,
-        )?;
-        Ok((block, next, receipt))
-    }
-
-    /// Build against live state, restore it, and return the validated block delta.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn build_block_transition_with_options(
-        &self,
-        state: &mut ChainState,
-        previous: &Block,
-        chain_id: &ChainId,
-        validator_address: &Address,
-        timestamp_ms: u64,
-        transactions: Vec<Transaction>,
-        options: BlockBuildOptions,
-    ) -> Result<(Block, BlockTransition, BlockReceipt)> {
-        self.validate_previous_protocol(state, previous)?;
-        let height = previous
-            .index
-            .checked_add(1)
-            .ok_or_else(|| NodeError::consensus("block height overflow"))?;
-        self.protocol_schedule.ensure_supported_at(height)?;
-        state.require_execution_materialization()?;
-        let mut transition = StateTransition::default();
-        let (block, receipt) = restore_preview_overlay(state, |state| {
-            transition.preview(state, |state, transition| {
-                let result = self.build_block_in_place(
-                    state,
-                    previous,
-                    chain_id,
-                    validator_address,
-                    timestamp_ms,
-                    transactions,
-                    options,
-                    transition,
-                )?;
-                Ok(result)
-            })
-        })?;
-        let block_transition = BlockTransition::new(transition, block.state_hash.clone());
-        Ok((block, block_transition, receipt))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_block_in_place(
-        &self,
-        next: &mut ChainState,
-        previous: &Block,
-        chain_id: &ChainId,
-        validator_address: &Address,
-        timestamp_ms: u64,
-        transactions: Vec<Transaction>,
-        options: BlockBuildOptions,
-        transition: &mut StateTransition,
-    ) -> Result<(Block, BlockReceipt)> {
-        self.validate_previous_protocol(next, previous)?;
-        if validator_address.is_contract() || validator_address.is_pq() {
-            return Err(NodeError::consensus(
-                "classical block validator must use a classical account address",
-            ));
-        }
-        let index = previous
-            .index
-            .checked_add(1)
-            .ok_or_else(|| NodeError::consensus("block height overflow"))?;
-        #[cfg(test)]
-        let verify_incremental_commitment = next.state_hash()? == previous.state_hash;
-        let rules = self.rules_at(index)?;
-        self.begin_block_transition(next, transition, index, rules)?;
-        let protocol_version = rules.version();
-        let params = next.protocol_params().clone();
-        consensus::validate_block_timestamp(
-            timestamp_ms,
-            previous.timestamp_ms,
-            options.is_succession,
-            &params,
-        )?;
-
-        let mut receipts = Vec::new();
-        let mut total_fees = Amount::ZERO;
-        let (scheduled_receipts, scheduled_declared_gas) = self.execute_due_scheduled_calls(
-            next,
-            transition,
-            index,
-            timestamp_ms,
-            params.gas_schedule.block_gas_limit,
-            rules,
-        )?;
-        let mut block_gas = scheduled_receipts.iter().try_fold(0_u64, |sum, receipt| {
-            sum.checked_add(receipt.gas_used)
-                .ok_or_else(|| NodeError::consensus("block gas overflow"))
-        })?;
-        receipts.extend(scheduled_receipts);
-        validate_declared_block_gas_with_reserved(
-            transactions.iter(),
-            &params,
-            scheduled_declared_gas,
-        )?;
-        for tx in &transactions {
-            if tx.chain_id != *chain_id {
-                return Err(NodeError::consensus("transaction chain id mismatch"));
-            }
-            if tx.tx_type == TransactionType::Coinbase {
-                return Err(NodeError::consensus(
-                    "caller-supplied coinbase is forbidden",
-                ));
-            }
-            let receipt = self.apply_non_coinbase(next, transition, tx, index, chain_id, rules)?;
-            block_gas = block_gas
-                .checked_add(receipt.gas_used)
-                .ok_or_else(|| NodeError::consensus("block gas overflow"))?;
-            if block_gas > params.gas_schedule.block_gas_limit {
-                return Err(NodeError::consensus("block gas limit exceeded"));
-            }
-            total_fees = total_fees.checked_add(receipt.fee_charged)?;
-            receipts.push(receipt);
-        }
-
-        let mut coinbase = Transaction {
-            id: TransactionId::parse("0".repeat(64))?,
-            chain_id: chain_id.clone(),
-            tx_type: TransactionType::Coinbase,
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            payload: TransactionPayload::Coinbase,
-            timestamp_ms,
-            expiry_height: None,
-            gas_limit: None,
-        };
-        coinbase.id = TransactionId::parse(calculate_transaction_id(&coinbase)?)?;
-        self.apply_and_validate_coinbase(
-            next,
-            transition,
-            &coinbase,
-            &Block {
-                index,
-                protocol_version,
-                chain_id: chain_id.clone(),
-                timestamp_ms,
-                transactions: Vec::new(),
-                file_availability: Vec::new(),
-                previous_hash: previous.hash.clone(),
-                state_hash: BlockHash::parse("0".repeat(64))?,
-                hash: BlockHash::parse("0".repeat(64))?,
-                validator_public_key: None,
-                validator_address: validator_address.clone(),
-                validator_signature: "unsigned".to_owned(),
-                is_succession: options.is_succession,
-                succession_proof: options.succession_proof.clone(),
-            },
-            total_fees,
-            &params,
-        )?;
-        let previous_height = next.height();
-        transition.apply(
-            next,
-            StateEffect::Height {
-                before: previous_height,
-                after: index,
-            },
-        )?;
-        let state_hash = transition.state_hash_after(&previous.state_hash)?;
-        #[cfg(test)]
-        if verify_incremental_commitment && next.state_hash()? != state_hash {
-            return Err(NodeError::consensus(
-                "incremental state commitment diverged from full recomputation",
-            ));
-        }
-
-        let mut block_transactions = Vec::with_capacity(transactions.len() + 1);
-        block_transactions.push(coinbase.clone());
-        block_transactions.extend(transactions);
-        let file_availability = block_transactions
-            .iter()
-            .filter_map(|tx| match &tx.payload {
-                TransactionPayload::File(file) => Some(FileAvailability {
-                    tx_id: tx.id.clone(),
-                    cid: file.cid.clone(),
-                    size: file.size,
-                }),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let mut block = Block {
-            index,
-            protocol_version,
-            chain_id: chain_id.clone(),
-            timestamp_ms,
-            transactions: block_transactions,
-            file_availability,
-            previous_hash: previous.hash.clone(),
-            state_hash,
-            hash: BlockHash::parse("0".repeat(64))?,
-            validator_public_key: options.validator_public_key,
-            validator_address: validator_address.clone(),
-            validator_signature: "unsigned".to_owned(),
-            is_succession: options.is_succession,
-            succession_proof: options.succession_proof,
-        };
-        block.hash = BlockHash::parse(calculate_block_hash(&block)?)?;
-        receipts.insert(
-            0,
-            ExecutionReceipt {
-                tx_id: coinbase.id,
-                success: true,
-                gas_used: 0,
-                fee_charged: Amount::ZERO,
-                gas_refund: Amount::ZERO,
-                error: None,
-                events: Vec::new(),
-                call_tree: Vec::new(),
-            },
-        );
-        let receipt = BlockReceipt {
-            block_index: block.index,
-            block_hash: block.hash.clone(),
-            receipts,
-            total_fees,
-        };
-        Ok((block, receipt))
-    }
-
     fn apply_non_coinbase(
         &self,
         state: &mut ChainState,
@@ -1400,7 +426,7 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
         {
             return Err(NodeError::consensus("transaction expired"));
         }
-        tx.validate_address_namespace(state.uses_post_quantum_addresses())?;
+        tx.validate_address_namespace()?;
         rules.validate_transaction_shape(tx, state.protocol_params())?;
         let delegated_signer = validate_capability_authorization(state, tx, block_height)?;
         let capability_fee = delegated_signer.is_some();
@@ -1808,18 +834,12 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
             } => {
                 let is_token_system =
                     contract_address.as_str() == token_system_address(contract_address);
-                let is_reward_vault = matches!(
-                    contract_address.as_str(),
-                    REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS | PQ_REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS
-                );
-                let is_production_signer = matches!(
-                    contract_address.as_str(),
-                    PRODUCTION_SIGNER_SYSTEM_CONTRACT_ADDRESS
-                        | PQ_PRODUCTION_SIGNER_SYSTEM_CONTRACT_ADDRESS
-                );
-                let is_account_authority = self.verifier.supports_pq_account_authority()
-                    && contract_address.as_str()
-                        == crate::types::PQ_ACCOUNT_AUTH_SYSTEM_CONTRACT_ADDRESS;
+                let is_reward_vault =
+                    contract_address.as_str() == PQ_REWARD_VAULT_SYSTEM_CONTRACT_ADDRESS;
+                let is_production_signer =
+                    contract_address.as_str() == PQ_PRODUCTION_SIGNER_SYSTEM_CONTRACT_ADDRESS;
+                let is_account_authority = contract_address.as_str()
+                    == crate::types::PQ_ACCOUNT_AUTH_SYSTEM_CONTRACT_ADDRESS;
                 if !is_token_system
                     && !is_reward_vault
                     && !is_production_signer
@@ -1885,10 +905,10 @@ impl<V: SignatureVerifier> TransactionExecutor<V> {
                     })?;
                     let after = match method.as_str() {
                         "setSigner" => {
-                            let pq_opening = self.verifier.supports_pq_account_authority()
-                                && fields.len() == 2
-                                && fields.contains_key("public_key");
-                            if !fields.contains_key("signer") || (fields.len() != 1 && !pq_opening)
+                            let opens_public_key =
+                                fields.len() == 2 && fields.contains_key("public_key");
+                            if !fields.contains_key("signer")
+                                || (fields.len() != 1 && !opens_public_key)
                             {
                                 return Err(NodeError::consensus("invalid setSigner arguments"));
                             }
@@ -3197,6 +2217,7 @@ fn declared_block_gas<'a>(transactions: impl Iterator<Item = &'a Transaction>) -
         })
 }
 
+#[cfg(test)]
 fn scheduled_declared_gas_at_height(
     state: &ChainState,
     block_height: Height,
@@ -3217,13 +2238,7 @@ fn scheduled_declared_gas_at_height(
 }
 
 #[cfg(test)]
-mod token_memory_tests;
-
-#[cfg(test)]
 mod schedule_selection_tests;
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod operational_failure_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod native_settlement_tests;
@@ -3266,107 +2281,6 @@ mod tests {
         let txs = [contract_with_gas(None, 1)];
         let error = validate_declared_block_gas_with_reserved(txs.iter(), &params, 0).unwrap_err();
         assert!(error.to_string().contains("requires gas limit"));
-    }
-
-    #[cfg(all(not(target_arch = "wasm32"), panic = "unwind"))]
-    #[test]
-    fn native_preview_unwind_restores_the_original_unpublished_overlay() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut state = ChainState::new(ProtocolParams::default()).unwrap();
-        state.enable_disk_state(Some(directory.path())).unwrap();
-        let contract = |number| Address::parse(format!("0xc0{number:038x}")).unwrap();
-        let record = |address: Address| ContractRecord {
-            address,
-            code: ": main ;".into(),
-            deployed_tx_id: TransactionId::parse("11".repeat(32)).unwrap(),
-            upgrade_authority: None,
-        };
-        state
-            .test_contracts_mut()
-            .insert(contract(1), record(contract(1)))
-            .unwrap();
-        let original = state.clone();
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut journal = StateTransition::default();
-            let _: Result<()> = restore_preview_overlay(&mut state, |state| {
-                journal.preview(state, |state, journal| {
-                    journal.apply(
-                        state,
-                        StateEffect::Contract {
-                            address: contract(2),
-                            before: None,
-                            after: Some(record(contract(2))),
-                        },
-                    )?;
-                    panic!("intentional native preview panic");
-                })
-            });
-        }));
-        assert!(panic.is_err());
-        assert_eq!(state.contracts().resident_overlay_len(), 1);
-        assert_eq!(state, original);
-    }
-
-    #[test]
-    fn block_transition_restores_preview_and_reapplies_touched_state() {
-        let chain_id = ChainId::parse("transition-preview").unwrap();
-        let validator = Address::parse("0x1111111111111111111111111111111111111111").unwrap();
-        let executor = TransactionExecutor::new(NonEmptySignatureVerifier);
-        let mut state = ChainState::new(ProtocolParams::default()).unwrap();
-        let genesis = executor
-            .apply_genesis_allocations(
-                &mut state,
-                &chain_id,
-                vec![TxOutput {
-                    address: validator.clone(),
-                    amount_satoshis: Amount::from_satoshis(1_000_000_000),
-                }],
-                1_000,
-                &validator,
-                &BTreeMap::new(),
-            )
-            .unwrap();
-        let base = state.clone();
-        let mut incomplete = base.clone();
-        incomplete.clear_derived_views();
-        let incomplete_base = incomplete.clone();
-        let error = executor
-            .build_block_transition_with_options(
-                &mut incomplete,
-                &genesis,
-                &chain_id,
-                &validator,
-                11_000,
-                Vec::new(),
-                BlockBuildOptions::default(),
-            )
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("materialization is not initialized")
-        );
-        assert_eq!(incomplete, incomplete_base);
-
-        let (block, transition, _) = executor
-            .build_block_transition_with_options(
-                &mut state,
-                &genesis,
-                &chain_id,
-                &validator,
-                11_000,
-                Vec::new(),
-                BlockBuildOptions::default(),
-            )
-            .unwrap();
-
-        assert_eq!(state, base);
-        assert_eq!(transition.effect_count(), 3);
-        assert_eq!(transition.touched_key_count(), 3);
-        assert_eq!(transition.state_hash(), &block.state_hash);
-        transition.apply(&mut state);
-        assert_eq!(state.state_hash().unwrap(), block.state_hash);
-        assert_eq!(state.height(), 1);
     }
 
     fn scheduled_test_state() -> (ChainState, Address, Address) {
@@ -3731,133 +2645,6 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_call_replay_matches_locally_built_blocks() {
-        let caller = Address::parse("0x1111111111111111111111111111111111111111").unwrap();
-        let contract = Address::parse("0x2222222222222222222222222222222222222222").unwrap();
-        let validator = Address::parse("0x3333333333333333333333333333333333333333").unwrap();
-        let chain_id = ChainId::parse("scheduled-replay").unwrap();
-        let executor = TransactionExecutor::new(NonEmptySignatureVerifier);
-        let mut initial = ChainState::new(ProtocolParams::default()).unwrap();
-        let genesis = executor
-            .apply_genesis_allocations(
-                &mut initial,
-                &chain_id,
-                vec![
-                    TxOutput {
-                        address: caller.clone(),
-                        amount_satoshis: Amount::from_satoshis(1_000_000_000),
-                    },
-                    TxOutput {
-                        address: validator.clone(),
-                        amount_satoshis: Amount::from_satoshis(1_000_000_000),
-                    },
-                ],
-                1_000,
-                &validator,
-                &BTreeMap::new(),
-            )
-            .unwrap();
-        let genesis_tx_id = genesis.transactions[0].id.clone();
-        initial
-            .test_contracts_mut()
-            .insert(
-                contract.clone(),
-                ContractRecord {
-                    address: contract.clone(),
-                    code: ": main msg-data@ \"value\" value@ \"result\" store-storage ;".into(),
-                    deployed_tx_id: TransactionId::parse("4".repeat(64)).unwrap(),
-                    upgrade_authority: None,
-                },
-            )
-            .unwrap();
-        let mut schedule = Transaction {
-            id: TransactionId::parse("0".repeat(64)).unwrap(),
-            chain_id: chain_id.clone(),
-            tx_type: TransactionType::Contract,
-            inputs: vec![TxInput {
-                tx_id: genesis_tx_id,
-                output_index: 0,
-                address: caller,
-                signature: "signed".to_owned(),
-            }],
-            outputs: Vec::new(),
-            payload: TransactionPayload::Contract(ContractPayload::ScheduleCall {
-                contract_address: contract.clone(),
-                method: "set".to_owned(),
-                data: serde_json::json!({ "value": 42 }),
-                execute_at_height: 2,
-            }),
-            timestamp_ms: 11_000,
-            expiry_height: None,
-            gas_limit: Some(50_000),
-        };
-        schedule.id = TransactionId::parse(calculate_transaction_id(&schedule).unwrap()).unwrap();
-
-        let (block_one, state_one, _) = executor
-            .build_block(
-                &initial,
-                &genesis,
-                &chain_id,
-                &validator,
-                11_000,
-                vec![schedule],
-            )
-            .unwrap();
-        let (replayed_one, _) = executor
-            .validate_and_apply_block(&initial, &genesis, &block_one)
-            .unwrap();
-        let mut viewless_initial = initial.clone();
-        viewless_initial.clear_derived_views();
-        let (viewless_replayed_one, _) = executor
-            .validate_and_apply_block(&viewless_initial, &genesis, &block_one)
-            .unwrap();
-        assert_eq!(viewless_replayed_one, replayed_one);
-        assert_eq!(state_one, replayed_one);
-        assert_eq!(
-            state_one.state_hash().unwrap(),
-            replayed_one.state_hash().unwrap()
-        );
-        assert_eq!(state_one.scheduled_calls().len().unwrap(), 1);
-
-        let (block_two, state_two, local_receipt) = executor
-            .build_block(
-                &state_one,
-                &block_one,
-                &chain_id,
-                &validator,
-                21_000,
-                Vec::new(),
-            )
-            .unwrap();
-        let (replayed_two, replayed_receipt) = executor
-            .validate_and_apply_block(&replayed_one, &block_one, &block_two)
-            .unwrap();
-        let mut viewless_replayed_one = replayed_one.clone();
-        viewless_replayed_one.clear_derived_views();
-        let (viewless_replayed_two, viewless_receipt) = executor
-            .validate_and_apply_block(&viewless_replayed_one, &block_one, &block_two)
-            .unwrap();
-        assert_eq!(viewless_replayed_two, replayed_two);
-        assert_eq!(viewless_receipt, replayed_receipt);
-        assert_eq!(state_two, replayed_two);
-        assert_eq!(
-            state_two.state_hash().unwrap(),
-            replayed_two.state_hash().unwrap()
-        );
-        assert_eq!(local_receipt, replayed_receipt);
-        assert!(state_two.scheduled_calls().is_empty().unwrap());
-        assert_eq!(local_receipt.receipts.len(), 2);
-        assert!(local_receipt.receipts[1].success);
-        assert_eq!(
-            state_two
-                .contract_storage()
-                .get(&contract, "result")
-                .unwrap(),
-            Some(crate::state::ContractValue::int(42).unwrap())
-        );
-    }
-
-    #[test]
     fn device_capability_enforces_scope_sequence_rate_and_sponsor_outputs() {
         let owner = Address::parse("0x1111111111111111111111111111111111111111").unwrap();
         let delegate = Address::parse("0x2222222222222222222222222222222222222222").unwrap();
@@ -3965,9 +2752,9 @@ mod tests {
 
     #[test]
     fn capability_contract_call_refunds_unused_gas_to_fee_vault() {
-        let owner = Address::parse("0x1111111111111111111111111111111111111111").unwrap();
-        let delegate = Address::parse("0x2222222222222222222222222222222222222222").unwrap();
-        let contract = Address::parse("0x3333333333333333333333333333333333333333").unwrap();
+        let owner = Address::from_pq_account([0x11; 32]);
+        let delegate = Address::from_pq_account([0x22; 32]);
+        let contract = Address::from_pq_contract([0x33; 32]);
         let capability_id = TransactionId::parse("5".repeat(64)).unwrap();
         let chain_id = ChainId::parse("capability-refund-test").unwrap();
         let initial_fee_balance = Amount::from_satoshis(1_000_000);
@@ -4039,7 +2826,7 @@ mod tests {
                 &tx,
                 10,
                 &chain_id,
-                ProtocolRules::V1,
+                ProtocolRules::V3,
             )
             .unwrap();
 

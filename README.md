@@ -19,6 +19,11 @@ intended operating system and storage. See [source provenance](docs/SOURCE.md).
 No account with a hosted Riadchain service is required to build or run the node.
 No live network identities, production state or deployment credentials are included.
 
+The daemon and browser node execute ML-DSA-65 signed networks. `NetworkService`
+serves node RPC. The protobuf schema still defines `NodeService` for existing
+schema consumers. Charlie's `verify-sig` and `ecrecover` opcodes still support
+secp256k1 for contract-level verification.
+
 ## Build
 
 Use Linux, the checked-in Rust toolchain and lockfile. Native dependencies need a

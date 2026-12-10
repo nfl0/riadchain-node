@@ -9,7 +9,6 @@
 use crate::error::{NodeError, Result};
 use crate::pb;
 use crate::protocol::{HARD_MAX_BLOCK_BYTES, MAX_OUTPUTS, MAX_TRANSACTIONS_PER_BLOCK};
-use crate::rpc::{MAX_PENDING_BY_IDS_REQUEST, MAX_PENDING_RESPONSE_COUNT};
 use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use std::fmt;
@@ -20,6 +19,8 @@ use std::mem::size_of;
 // generated collection backing allocations, including spare Vec capacity.
 // This is not a heap/process cap: copied field bytes remain body-byte bounded.
 const MAX_COLLECTION_ALLOCATION_BYTES: usize = 2 * HARD_MAX_BLOCK_BYTES as usize;
+const MAX_PENDING_BY_IDS_REQUEST: usize = 256;
+const MAX_PENDING_RESPONSE_COUNT: usize = 256;
 pub(crate) const MAX_BATCH_TRANSACTIONS: usize = MAX_TRANSACTIONS_PER_BLOCK as usize;
 
 #[derive(Default)]

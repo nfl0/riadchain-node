@@ -31,7 +31,6 @@ hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order", "unbounded_depth"] }
 prost = "0.14"
-k256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa"] }
 sha2 = "0.10"
 sha3 = "0.10"
 thiserror = "2"
@@ -40,8 +39,6 @@ riadchain-core = { path = "../riadchain-core" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aws-lc-rs = { version = "1.18.1", default-features = false, features = ["non-fips", "alloc"] }
 rustix = { version = "1.1.6", features = ["fs"] }
-# Native precomputation uses std; portable signing needs no OS entropy backend.
-k256 = { version = "0.14.0", default-features = false, features = ["std", "precomputed-tables"] }
 clap = { version = "4.6.7", features = ["derive"] }
 toml = "1.1.6"
 zeroize = "1"

@@ -5,12 +5,9 @@ use crate::protocol_version::{INITIAL_PROTOCOL_VERSION, ProtocolVersion};
 use crate::state_table::StateTable;
 use crate::transaction::{FilePayload, TxOutput};
 use crate::transition::{StateEffect, TransitionAuthority};
-use crate::types::{Address, Amount, BlockHash, Height, TransactionId};
-use k256::elliptic_curve::sec1::ToSec1Point;
-use k256::{ProjectivePoint, PublicKey as Secp256k1PublicKey};
+use crate::types::{Address, Amount, Height, TransactionId};
 pub use riadchain_core::contract_value::ContractValue;
 use serde::{Deserialize, Serialize};
-use sha3::{Digest, Keccak256};
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -431,13 +428,8 @@ pub(crate) fn is_canonical_production_account(address: &Address) -> bool {
 /// Authoritative replay state plus deterministic derived materializations.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ChainState {
-    #[serde(skip)]
-    pq_state_tree: bool,
     /// Active UTXO set.
     utxos: StateTable<UtxoKey, Utxo>,
-    /// Incremental curve sum for the canonical UTXO entries.
-    #[serde(default)]
-    utxo_accumulator: Option<String>,
     /// Replay-validated execution/query views; never serialized or state-hash committed.
     #[serde(skip)]
     derived_views: DerivedStateViews,
@@ -450,13 +442,9 @@ pub struct ChainState {
     /// Exact confirmed transaction membership used for consensus replay protection.
     ///
     /// This consensus-required materialization is reconstructed from canonical
-    /// history during checkpoint recovery. It is not serialized, while its
-    /// accumulator remains checkpointed and committed by `state_hash`.
+    /// signed history and committed by the state tree.
     #[serde(skip)]
     confirmed_transactions: ConfirmedTransactions,
-    /// Consensus commitment for exact confirmed transaction membership.
-    #[serde(default)]
-    confirmed_transactions_accumulator: Option<String>,
     /// Contract registry.
     contracts: ContractRegistry,
     /// Contract storage slots grouped by contract address.
@@ -506,7 +494,6 @@ impl ContractReadState {
 
 struct PreparedUtxoEffect {
     replacement: Option<Utxo>,
-    accumulator: Option<String>,
     derived: Vec<PreparedDerivedAddress>,
 }
 
@@ -550,9 +537,7 @@ impl ChainState {
     pub fn new(protocol_params: ProtocolParams) -> Result<Self> {
         protocol_params.validate()?;
         Ok(Self {
-            pq_state_tree: false,
             utxos: StateTable::default(),
-            utxo_accumulator: None,
             derived_views: DerivedStateViews {
                 complete: true,
                 ..DerivedStateViews::default()
@@ -560,7 +545,6 @@ impl ChainState {
             validator_rewards: StateTable::default(),
             production_signers: StateTable::default(),
             confirmed_transactions: ConfirmedTransactions::default(),
-            confirmed_transactions_accumulator: None,
             contracts: ContractRegistry::default(),
             contract_storage: ContractStorage::default(),
             scheduled_calls: StateTable::default(),
@@ -571,20 +555,6 @@ impl ChainState {
             active_protocol_version: INITIAL_PROTOCOL_VERSION,
             height: 0,
         })
-    }
-
-    pub(crate) fn new_private_chain(protocol_params: ProtocolParams) -> Result<Self> {
-        let mut state = Self::new(protocol_params)?;
-        state.pq_state_tree = true;
-        Ok(state)
-    }
-
-    pub(crate) fn uses_post_quantum_addresses(&self) -> bool {
-        self.pq_state_tree
-    }
-
-    fn uses_curve_commitment(&self) -> bool {
-        !self.uses_post_quantum_addresses()
     }
 
     /// Populate the trusted genesis-only domains of a newly created state.
@@ -604,8 +574,6 @@ impl ChainState {
             || !self.device_capabilities.is_empty()?
             || !self.files.is_empty()?
             || !self.confirmed_transactions.is_empty()
-            || self.utxo_accumulator.is_some()
-            || self.confirmed_transactions_accumulator.is_some()
             || self.tokens != TokenState::default()
             || self.active_protocol_version != INITIAL_PROTOCOL_VERSION
         {
@@ -614,10 +582,8 @@ impl ChainState {
             ));
         }
         let mut next = Self::new(self.protocol_params.clone())?;
-        next.pq_state_tree = self.pq_state_tree;
-        let post_quantum = self.uses_post_quantum_addresses();
         for (index, output) in outputs.iter().enumerate() {
-            if output.address.is_pq() != post_quantum {
+            if !output.address.is_pq_account() {
                 return Err(NodeError::consensus(
                     "genesis allocation uses another chain's address namespace",
                 ));
@@ -643,11 +609,6 @@ impl ChainState {
             )?;
         }
         next.confirmed_transactions = ConfirmedTransactions::from(BTreeSet::from([tx_id.clone()]));
-        if next.uses_curve_commitment() {
-            next.utxo_accumulator = rebuild_utxo_accumulator(&next.utxos)?;
-            next.confirmed_transactions_accumulator =
-                rebuild_confirmed_accumulator(&next.confirmed_transactions)?;
-        }
         next.rebuild_derived_views()?;
         *self = next;
         Ok(())
@@ -682,33 +643,11 @@ impl ChainState {
                 let (expected, replacement) = effect_direction(before, after, reverse);
                 let current = self.confirmed_transactions.contains(tx_id)?;
                 ensure_effect_precondition(effect, &current, expected)?;
-                let mut accumulator = None;
-                if self.uses_curve_commitment() {
-                    accumulator = if self.confirmed_transactions_accumulator.is_none()
-                        && !self.confirmed_transactions.is_empty()
-                    {
-                        rebuild_confirmed_accumulator(&self.confirmed_transactions)?
-                    } else {
-                        self.confirmed_transactions_accumulator.clone()
-                    };
-                    if current && !*replacement {
-                        remove_cached_accumulator_entry(
-                            &mut accumulator,
-                            &confirmed_transaction_accumulator_entry(tx_id)?,
-                        )?;
-                    } else if !current && *replacement {
-                        add_cached_accumulator_entry(
-                            &mut accumulator,
-                            &confirmed_transaction_accumulator_entry(tx_id)?,
-                        )?;
-                    }
-                }
                 if current && !*replacement {
                     self.confirmed_transactions.remove(tx_id)?;
                 } else if !current && *replacement {
                     self.confirmed_transactions.insert(tx_id.clone())?;
                 }
-                self.confirmed_transactions_accumulator = accumulator;
             }
             StateEffect::ValidatorReward {
                 address,
@@ -1123,26 +1062,6 @@ impl ChainState {
         replacement: Option<&Utxo>,
     ) -> Result<PreparedUtxoEffect> {
         self.require_execution_materialization()?;
-        let mut accumulator = None;
-        if self.uses_curve_commitment() {
-            accumulator = if self.utxo_accumulator.is_none() && !self.utxos.is_empty()? {
-                rebuild_utxo_accumulator(&self.utxos)?
-            } else {
-                self.utxo_accumulator.clone()
-            };
-            if let Some(utxo) = current {
-                remove_cached_accumulator_entry(
-                    &mut accumulator,
-                    &utxo_accumulator_entry(key, utxo)?,
-                )?;
-            }
-            if let Some(utxo) = replacement {
-                add_cached_accumulator_entry(
-                    &mut accumulator,
-                    &utxo_accumulator_entry(key, utxo)?,
-                )?;
-            }
-        }
         let addresses = current
             .into_iter()
             .chain(replacement)
@@ -1189,7 +1108,6 @@ impl ChainState {
         }
         Ok(PreparedUtxoEffect {
             replacement: replacement.cloned(),
-            accumulator,
             derived,
         })
     }
@@ -1200,7 +1118,6 @@ impl ChainState {
         prepared: PreparedUtxoEffect,
     ) -> Result<()> {
         self.utxos.set(key.clone(), prepared.replacement)?;
-        self.utxo_accumulator = prepared.accumulator;
         for entry in prepared.derived {
             match entry.key_change {
                 DerivedUtxoKeyChange::Insert => self
@@ -1236,33 +1153,6 @@ impl ChainState {
         )
     }
 
-    #[cfg(test)]
-    fn remove_derived_utxo(&mut self, utxo: &Utxo) -> Result<()> {
-        if !self
-            .derived_views
-            .utxos_by_address
-            .contains_key(&(utxo.address.clone(), utxo.key.clone()))?
-        {
-            return Err(NodeError::Storage(
-                "UTXO address materialization is inconsistent".to_owned(),
-            ));
-        }
-        let current = self
-            .derived_views
-            .balances_by_address
-            .get(&utxo.address)?
-            .ok_or_else(|| {
-                NodeError::Storage("native balance materialization is incomplete".to_owned())
-            })?;
-        let next = current.checked_sub(utxo.amount)?;
-        self.derived_views
-            .utxos_by_address
-            .set((utxo.address.clone(), utxo.key.clone()), None)?;
-        self.derived_views
-            .balances_by_address
-            .set(utxo.address.clone(), (!next.is_zero()).then_some(next))
-    }
-
     /// Apply block-start capability pruning in unit fixtures.
     #[cfg(test)]
     pub(crate) fn begin_block(&mut self, height: Height) {
@@ -1290,7 +1180,6 @@ impl ChainState {
         outputs: &[TxOutput],
         height: Height,
     ) -> Result<()> {
-        self.ensure_utxo_accumulator()?;
         for (index, output) in outputs.iter().enumerate() {
             if output.amount_satoshis.is_zero() {
                 return Err(NodeError::consensus(
@@ -1312,30 +1201,10 @@ impl ChainState {
                 amount: output.amount_satoshis,
                 created_at_height: height,
             };
-            add_cached_accumulator_entry(
-                &mut self.utxo_accumulator,
-                &utxo_accumulator_entry(&key, &utxo)?,
-            )?;
             self.utxos.insert(key.clone(), utxo.clone())?;
             self.insert_derived_utxo(&utxo)?;
         }
         Ok(())
-    }
-
-    /// Spend a UTXO, returning the removed record.
-    #[cfg(test)]
-    pub(crate) fn spend(&mut self, key: &UtxoKey) -> Result<Utxo> {
-        self.ensure_utxo_accumulator()?;
-        let utxo = self.utxos.get(key)?.ok_or_else(|| {
-            NodeError::consensus(format!("missing UTXO {}:{}", key.tx_id, key.output_index))
-        })?;
-        remove_cached_accumulator_entry(
-            &mut self.utxo_accumulator,
-            &utxo_accumulator_entry(key, &utxo)?,
-        )?;
-        self.remove_derived_utxo(&utxo)?;
-        self.utxos.remove(key)?;
-        Ok(utxo)
     }
 
     /// Return active UTXOs for an address from the query view.
@@ -1527,36 +1396,8 @@ impl ChainState {
     }
 
     #[cfg(test)]
-    pub(crate) fn checkpoint_snapshot(&self) -> Self {
-        Self {
-            pq_state_tree: self.pq_state_tree,
-            utxos: self.utxos.clone(),
-            utxo_accumulator: self.utxo_accumulator.clone(),
-            derived_views: DerivedStateViews::default(),
-            validator_rewards: self.validator_rewards.clone(),
-            production_signers: self.production_signers.clone(),
-            confirmed_transactions: ConfirmedTransactions::default(),
-            confirmed_transactions_accumulator: self.confirmed_transactions_accumulator.clone(),
-            contracts: self.contracts.clone(),
-            contract_storage: self.contract_storage.clone(),
-            scheduled_calls: self.scheduled_calls.clone(),
-            device_capabilities: self.device_capabilities.clone(),
-            tokens: self.tokens.clone(),
-            files: self.files.clone(),
-            protocol_params: self.protocol_params.clone(),
-            active_protocol_version: self.active_protocol_version,
-            height: self.height,
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn active_utxo_count(&self) -> Result<usize> {
         self.utxos.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn confirmed_transaction_count(&self) -> usize {
-        self.confirmed_transactions.len()
     }
 
     /// Return true when a transaction id is already confirmed.
@@ -1699,13 +1540,11 @@ impl ChainState {
         Ok(())
     }
 
-    /// Validate incremental consensus commitments against authoritative fields.
+    /// Validate semantic invariants in committed state records.
     pub fn validate_consensus_commitments(&self) -> Result<()> {
         self.validate_production_signers()?;
         self.validate_token_balances()?;
-        self.contract_storage.validate_nonempty_groups()?;
-        self.validate_utxo_accumulator()?;
-        self.validate_confirmed_transactions_accumulator()
+        self.contract_storage.validate_nonempty_groups()
     }
 
     /// Validate redundant semantic invariants in authoritative checkpoint records.
@@ -1819,26 +1658,6 @@ impl ChainState {
         })
     }
 
-    fn validate_utxo_accumulator(&self) -> Result<()> {
-        if rebuild_utxo_accumulator(&self.utxos)? != self.utxo_accumulator {
-            return Err(NodeError::Storage(
-                "UTXO accumulator does not match canonical state".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_confirmed_transactions_accumulator(&self) -> Result<()> {
-        if rebuild_confirmed_accumulator(&self.confirmed_transactions)?
-            != self.confirmed_transactions_accumulator
-        {
-            return Err(NodeError::Storage(
-                "confirmed transaction accumulator does not match canonical state".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
     /// Validate the full authoritative materialization and its query views.
     pub fn validate_materialization(&self) -> Result<()> {
         self.validate_consensus_commitments()?;
@@ -1853,13 +1672,20 @@ impl ChainState {
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn test_corrupt_first_utxo_embedded_key(&mut self) -> (UtxoKey, UtxoKey) {
-        let (outer, mut utxo) = self.utxos.iter().next().expect("test UTXO exists").unwrap();
+        let (key, _) = self.utxos.iter().next().expect("test UTXO exists").unwrap();
+        let replacement = self.test_corrupt_utxo_embedded_key(&key);
+        (key, replacement)
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn test_corrupt_utxo_embedded_key(&mut self, outer: &UtxoKey) -> UtxoKey {
+        let mut utxo = self.utxos.get(outer).unwrap().expect("test UTXO exists");
         let mut replacement = outer.clone();
         replacement.output_index = replacement.output_index.wrapping_add(1);
-        assert_ne!(replacement, outer);
+        assert_ne!(&replacement, outer);
         utxo.key = replacement.clone();
         self.utxos.set(outer.clone(), Some(utxo)).unwrap();
-        (outer, replacement)
+        replacement
     }
 
     /// Rebuild derived execution/query views from authoritative fields.
@@ -1942,17 +1768,7 @@ impl ChainState {
         Ok(())
     }
 
-    /// Rebuild an absent execution materialization after checkpoint/recovery.
-    /// Normal block execution keeps it complete incrementally and does not scan.
-    pub(crate) fn ensure_execution_materialization(&mut self) -> Result<()> {
-        if !self.derived_views.complete {
-            self.rebuild_derived_views()?;
-        }
-        Ok(())
-    }
-
-    /// Require the live consensus materialization without mutating it. Recovery
-    /// and clone-based compatibility paths rebuild before reaching this gate.
+    /// Require the live consensus materialization without mutating it.
     pub(crate) fn require_execution_materialization(&self) -> Result<()> {
         if !self.derived_views.complete {
             return Err(NodeError::Storage(
@@ -1962,197 +1778,49 @@ impl ChainState {
         Ok(())
     }
 
-    /// Hydrate exact confirmed membership from canonical history and verify its commitment.
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn hydrate_confirmed_transactions<F>(&mut self, visit: F) -> Result<()>
-    where
-        F: FnOnce(&mut dyn FnMut(TransactionId) -> Result<()>) -> Result<()>,
-    {
-        let mut confirmed_transactions = BTreeSet::new();
-        visit(&mut |tx_id| {
-            if !confirmed_transactions.insert(tx_id) {
-                return Err(NodeError::Storage(
-                    "canonical history contains a duplicate transaction id".to_owned(),
-                ));
-            }
-            Ok(())
-        })?;
-        let confirmed_transactions = ConfirmedTransactions::from(confirmed_transactions);
-        if rebuild_confirmed_accumulator(&confirmed_transactions)?
-            != self.confirmed_transactions_accumulator
-        {
-            return Err(NodeError::Storage(
-                "checkpoint confirmed transaction accumulator mismatch".to_owned(),
-            ));
-        }
-        self.confirmed_transactions = confirmed_transactions;
-        Ok(())
-    }
-
     /// Mark a transaction as confirmed.
     #[cfg(test)]
     pub(crate) fn mark_confirmed(&mut self, tx_id: TransactionId) -> Result<()> {
         if self.confirmed_transactions.contains(&tx_id)? {
             return Err(NodeError::consensus("duplicate confirmed transaction"));
         }
-        self.ensure_confirmed_transactions_accumulator()?;
-        let mut accumulator = self.confirmed_transactions_accumulator.clone();
-        add_cached_accumulator_entry(
-            &mut accumulator,
-            &confirmed_transaction_accumulator_entry(&tx_id)?,
-        )?;
         self.confirmed_transactions.insert(tx_id)?;
-        self.confirmed_transactions_accumulator = accumulator;
-        Ok(())
-    }
-
-    /// Return the deterministic state hash.
-    pub fn state_hash(&self) -> Result<BlockHash> {
-        if !self.uses_curve_commitment() {
-            return Err(NodeError::consensus(
-                "prototype state requires its SHA-384 tree",
-            ));
-        }
-        let mut accumulator: Option<Secp256k1PublicKey> = None;
-        if let Some(point) = decode_cached_accumulator(&self.utxo_accumulator)? {
-            add_accumulator_point(&mut accumulator, point)?;
-        } else {
-            for entry in self.utxos.iter() {
-                let (key, utxo) = entry?;
-                add_accumulator_entry(&mut accumulator, &utxo_accumulator_entry(&key, &utxo)?)?;
-            }
-        }
-        for entry in self.contract_storage.iter() {
-            let ((address, slot), value) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &contract_storage_accumulator_entry(&address, &slot, &value)?,
-            )?;
-        }
-        for entry in self.validator_rewards.iter() {
-            let (validator, balance) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &validator_reward_accumulator_entry(&validator, balance)?,
-            )?;
-        }
-        for entry in self.production_signers.iter() {
-            let (owner, signer) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &production_signer_accumulator_entry(&owner, &signer)?,
-            )?;
-        }
-        for entry in self.contracts.iter() {
-            let (address, contract) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &contract_accumulator_entry(&address, &contract)?,
-            )?;
-        }
-        for entry in self.scheduled_calls.iter() {
-            let (schedule_id, call) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &scheduled_call_accumulator_entry(&schedule_id, &call)?,
-            )?;
-        }
-        for entry in self.device_capabilities.iter() {
-            let (capability_id, capability) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &device_capability_accumulator_entry(&capability_id, &capability)?,
-            )?;
-        }
-        add_accumulator_entry(
-            &mut accumulator,
-            &token_next_id_accumulator_entry(self.tokens.next_token_id)?,
-        )?;
-        for entry in self.tokens.records.iter() {
-            let (token_id, record) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &token_record_accumulator_entry(token_id, &record)?,
-            )?;
-        }
-        for entry in self.tokens.balances.iter() {
-            let ((token_id, owner), balance) = entry?;
-            add_accumulator_entry(
-                &mut accumulator,
-                &token_balance_accumulator_entry(token_id, &owner, balance)?,
-            )?;
-        }
-        if let Some(point) = decode_cached_accumulator(&self.confirmed_transactions_accumulator)? {
-            add_accumulator_point(&mut accumulator, point)?;
-        } else {
-            self.confirmed_transactions.visit(|tx_id| {
-                add_accumulator_entry(
-                    &mut accumulator,
-                    &confirmed_transaction_accumulator_entry(&tx_id)?,
-                )
-            })?;
-        }
-        for entry in self.files.iter() {
-            let (cid, file) = entry?;
-            add_accumulator_entry(&mut accumulator, &file_accumulator_entry(&cid, &file)?)?;
-        }
-        add_accumulator_entry(
-            &mut accumulator,
-            &protocol_params_accumulator_entry(&self.protocol_params)?,
-        )?;
-        add_accumulator_entry(
-            &mut accumulator,
-            &active_protocol_version_accumulator_entry(self.active_protocol_version)?,
-        )?;
-        add_accumulator_entry(&mut accumulator, &height_accumulator_entry(self.height)?)?;
-        match accumulator {
-            Some(point) => BlockHash::parse(hex::encode(point.to_sec1_point(true).as_bytes())),
-            None => BlockHash::parse("00"),
-        }
-    }
-
-    /// Apply a typed transition to an existing canonical state commitment.
-    ///
-    /// This preserves the existing additive accumulator and canonical entry
-    /// encodings; full `state_hash` remains the integrity/reconstruction path.
-    pub(crate) fn state_hash_after_effects(
-        previous: &BlockHash,
-        effects: &[StateEffect],
-    ) -> Result<BlockHash> {
-        let mut accumulator = decode_state_hash(previous)?;
-        for effect in effects {
-            let (before, after) = state_effect_accumulator_entries(effect)?;
-            if let Some(entry) = before {
-                remove_accumulator_entry(&mut accumulator, &entry)?;
-            }
-            if let Some(entry) = after {
-                add_accumulator_entry(&mut accumulator, &entry)?;
-            }
-        }
-        match accumulator {
-            Some(point) => BlockHash::parse(hex::encode(point.to_sec1_point(true).as_bytes())),
-            None => BlockHash::parse("00"),
-        }
-    }
-
-    #[cfg(test)]
-    fn ensure_utxo_accumulator(&mut self) -> Result<()> {
-        if self.utxo_accumulator.is_none() && !self.utxos.is_empty()? {
-            self.utxo_accumulator = rebuild_utxo_accumulator(&self.utxos)?;
-        }
         Ok(())
     }
 
     #[cfg(test)]
-    fn ensure_confirmed_transactions_accumulator(&mut self) -> Result<()> {
-        if self.confirmed_transactions_accumulator.is_none()
-            && !self.confirmed_transactions.is_empty()
-        {
-            self.confirmed_transactions_accumulator =
-                rebuild_confirmed_accumulator(&self.confirmed_transactions)?;
-        }
-        Ok(())
+    pub(crate) fn state_tree(&self) -> Result<crate::private_chain::state_tree::StateTree> {
+        let mut tree = crate::private_chain::state_tree::StateTree::new();
+        self.visit_pq_rows(|(namespace, key), value| {
+            tree.update(&namespace, &key, Some(&value))
+                .map_err(|error| NodeError::consensus(error.to_string()))
+        })?;
+        Ok(tree)
     }
+
+    #[cfg(test)]
+    pub(crate) fn state_hash(&self) -> Result<[u8; 48]> {
+        Ok(self.state_tree()?.root())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state_hash_after_effects(&self, effects: &[StateEffect]) -> Result<[u8; 48]> {
+        let mut tree = self.state_tree()?;
+        apply_test_tree_effects(&mut tree, effects)?;
+        Ok(tree.root())
+    }
+}
+
+#[cfg(test)]
+fn apply_test_tree_effects(
+    tree: &mut crate::private_chain::state_tree::StateTree,
+    effects: &[StateEffect],
+) -> Result<()> {
+    for ((namespace, key), value) in pq_rows::pq_row_updates(effects)? {
+        tree.update(&namespace, &key, value.as_deref())
+            .map_err(|error| NodeError::consensus(error.to_string()))?;
+    }
+    Ok(())
 }
 
 fn rebuild_scheduled_call_views(
@@ -2501,88 +2169,6 @@ fn confirmed_transaction_accumulator_entry(tx_id: &TransactionId) -> Result<Vec<
     )
 }
 
-fn rebuild_utxo_accumulator(utxos: &StateTable<UtxoKey, Utxo>) -> Result<Option<String>> {
-    let mut accumulator = None;
-    utxos.visit(|key, utxo| {
-        add_accumulator_entry(&mut accumulator, &utxo_accumulator_entry(&key, &utxo)?)
-    })?;
-    Ok(encode_cached_accumulator(accumulator))
-}
-
-fn rebuild_confirmed_accumulator(transactions: &ConfirmedTransactions) -> Result<Option<String>> {
-    let mut accumulator = None;
-    transactions.visit(|tx_id| {
-        add_accumulator_entry(
-            &mut accumulator,
-            &confirmed_transaction_accumulator_entry(&tx_id)?,
-        )
-    })?;
-    Ok(encode_cached_accumulator(accumulator))
-}
-
-fn add_cached_accumulator_entry(cache: &mut Option<String>, entry: &[u8]) -> Result<()> {
-    let mut accumulator = decode_cached_accumulator(cache)?;
-    add_accumulator_entry(&mut accumulator, entry)?;
-    *cache = encode_cached_accumulator(accumulator);
-    Ok(())
-}
-
-fn remove_cached_accumulator_entry(cache: &mut Option<String>, entry: &[u8]) -> Result<()> {
-    let mut accumulator = decode_cached_accumulator(cache)?;
-    remove_accumulator_entry(&mut accumulator, entry)?;
-    *cache = encode_cached_accumulator(accumulator);
-    Ok(())
-}
-
-fn remove_accumulator_entry(
-    accumulator: &mut Option<Secp256k1PublicKey>,
-    entry: &[u8],
-) -> Result<()> {
-    let existing = accumulator.take().ok_or_else(|| {
-        NodeError::Storage("cannot remove an entry from an empty state accumulator".to_owned())
-    })?;
-    let point = map_to_curve(entry)?;
-    if existing == point {
-        return Ok(());
-    }
-    let next =
-        ProjectivePoint::from(*existing.as_affine()) - ProjectivePoint::from(*point.as_affine());
-    let next = Secp256k1PublicKey::from_affine(next.to_affine()).map_err(|error| {
-        NodeError::consensus(format!("state accumulator subtraction failed: {error}"))
-    })?;
-    *accumulator = Some(next);
-    Ok(())
-}
-
-fn decode_state_hash(hash: &BlockHash) -> Result<Option<Secp256k1PublicKey>> {
-    if hash.as_str() == "00" {
-        return Ok(None);
-    }
-    let bytes = hex::decode(hash.as_str())
-        .map_err(|_| NodeError::Storage("state hash is not valid hex".to_owned()))?;
-    Secp256k1PublicKey::from_sec1_bytes(&bytes)
-        .map(Some)
-        .map_err(|error| NodeError::Storage(format!("state hash is invalid: {error}")))
-}
-
-fn decode_cached_accumulator(cache: &Option<String>) -> Result<Option<Secp256k1PublicKey>> {
-    cache
-        .as_ref()
-        .map(|encoded| {
-            let bytes = hex::decode(encoded).map_err(|_| {
-                NodeError::Storage("state accumulator cache is not valid hex".to_owned())
-            })?;
-            Secp256k1PublicKey::from_sec1_bytes(&bytes).map_err(|error| {
-                NodeError::Storage(format!("state accumulator cache is invalid: {error}"))
-            })
-        })
-        .transpose()
-}
-
-fn encode_cached_accumulator(point: Option<Secp256k1PublicKey>) -> Option<String> {
-    point.map(|point| hex::encode(point.to_sec1_point(true).as_bytes()))
-}
-
 struct ConsensusEncoder {
     bytes: Vec<u8>,
 }
@@ -2806,44 +2392,6 @@ fn encode_protocol_params(params: &ProtocolParams) -> Result<Vec<u8>> {
     Ok(encoder.finish())
 }
 
-fn add_accumulator_entry(accumulator: &mut Option<Secp256k1PublicKey>, entry: &[u8]) -> Result<()> {
-    let point = map_to_curve(entry)?;
-    add_accumulator_point(accumulator, point)
-}
-
-fn add_accumulator_point(
-    accumulator: &mut Option<Secp256k1PublicKey>,
-    point: Secp256k1PublicKey,
-) -> Result<()> {
-    *accumulator = Some(match accumulator.take() {
-        Some(existing) => {
-            let combined = ProjectivePoint::from(*existing.as_affine())
-                + ProjectivePoint::from(*point.as_affine());
-            Secp256k1PublicKey::from_affine(combined.to_affine()).map_err(|error| {
-                NodeError::consensus(format!("state accumulator combine failed: {error}"))
-            })?
-        }
-        None => point,
-    });
-    Ok(())
-}
-
-fn map_to_curve(data: &[u8]) -> Result<Secp256k1PublicKey> {
-    let mut hash = Keccak256::digest(data).to_vec();
-    for _ in 0..256 {
-        let mut compressed = Vec::with_capacity(33);
-        compressed.push(0x02);
-        compressed.extend_from_slice(&hash);
-        if let Ok(point) = Secp256k1PublicKey::from_sec1_bytes(&compressed) {
-            return Ok(point);
-        }
-        hash = Keccak256::digest(&hash).to_vec();
-    }
-    Err(NodeError::consensus(
-        "failed to map state accumulator entry to curve",
-    ))
-}
-
 fn utxo_accumulator_entry(key: &UtxoKey, utxo: &Utxo) -> Result<Vec<u8>> {
     let utxo_key = format!("utxo:{}:{}", key.tx_id, key.output_index);
     let parsed_key = parse_utxo_key(&utxo_key)?;
@@ -2979,8 +2527,7 @@ mod tests {
                 after: Some(value.clone()),
             })
             .collect::<Vec<_>>();
-        let expected_root =
-            ChainState::state_hash_after_effects(&current.state_hash().unwrap(), &effects).unwrap();
+        let expected_root = current.state_hash_after_effects(&effects).unwrap();
         let mut transition = StateTransition::default();
         for effect in effects {
             transition.apply(&mut current, effect).unwrap();
@@ -3100,10 +2647,6 @@ mod tests {
         )
         .unwrap();
         assert_ne!(left_entry, right_entry);
-        assert_ne!(
-            map_to_curve(&left_entry).unwrap(),
-            map_to_curve(&right_entry).unwrap()
-        );
 
         let schedule_id = transaction_id('1');
         let left_entry = scheduled_call_accumulator_entry(
@@ -3117,10 +2660,6 @@ mod tests {
         )
         .unwrap();
         assert_ne!(left_entry, right_entry);
-        assert_ne!(
-            map_to_curve(&left_entry).unwrap(),
-            map_to_curve(&right_entry).unwrap()
-        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3444,10 +2983,6 @@ mod tests {
         assert_ne!(none_entry, empty_entry);
         assert_ne!(none_entry, present_entry);
         assert_ne!(empty_entry, present_entry);
-        assert_ne!(
-            map_to_curve(&none_entry).unwrap(),
-            map_to_curve(&empty_entry).unwrap()
-        );
 
         let mut none_state = state();
         none_state.tokens.records.insert(1, record(None)).unwrap();
@@ -3465,7 +3000,7 @@ mod tests {
         let owner = address('1');
         let slot = "slot".to_owned();
         let mut full = state();
-        let mut incremental = full.state_hash().unwrap();
+        let mut incremental = full.state_tree().unwrap();
         let sequence = [
             Some(serde_json::json!({"nested": ["true", {"x": 1}]})),
             Some(serde_json::json!({"nested": [true, {"x": 1}]})),
@@ -3482,7 +3017,7 @@ mod tests {
                 before: before.clone(),
                 after: after.clone(),
             };
-            incremental = ChainState::state_hash_after_effects(&incremental, &[effect]).unwrap();
+            apply_test_tree_effects(&mut incremental, &[effect]).unwrap();
             match &after {
                 Some(value) => {
                     full.contract_storage
@@ -3493,7 +3028,7 @@ mod tests {
                     full.contract_storage.remove(&owner, &slot);
                 }
             }
-            assert_eq!(incremental, full.state_hash().unwrap());
+            assert_eq!(incremental.root(), full.state_hash().unwrap());
             before = after;
         }
 
@@ -3507,14 +3042,13 @@ mod tests {
             before: None,
             after: Some(first_call.clone()),
         };
-        incremental =
-            ChainState::state_hash_after_effects(&incremental, &[insert_schedule]).unwrap();
+        apply_test_tree_effects(&mut incremental, &[insert_schedule]).unwrap();
         full.scheduled_calls
             .insert(schedule_id.clone(), first_call.clone())
             .unwrap();
-        assert_eq!(incremental, full.state_hash().unwrap());
+        assert_eq!(incremental.root(), full.state_hash().unwrap());
 
-        let prior_root = incremental.clone();
+        let prior_root = incremental.root();
         let prior_storage = before.unwrap();
         let next_storage =
             ContractValue::from_json(&serde_json::json!({"nested": {"x": true}})).unwrap();
@@ -3531,14 +3065,14 @@ mod tests {
                 after: Some(second_call.clone()),
             },
         ];
-        incremental = ChainState::state_hash_after_effects(&incremental, &combined).unwrap();
+        apply_test_tree_effects(&mut incremental, &combined).unwrap();
         full.contract_storage
             .replace(&owner, &slot, Some(next_storage.clone()))
             .unwrap();
         full.scheduled_calls
             .insert(schedule_id.clone(), second_call.clone())
             .unwrap();
-        assert_eq!(incremental, full.state_hash().unwrap());
+        assert_eq!(incremental.root(), full.state_hash().unwrap());
 
         let inverse = [
             StateEffect::ScheduledCall {
@@ -3553,15 +3087,15 @@ mod tests {
                 after: Some(prior_storage.clone()),
             },
         ];
-        incremental = ChainState::state_hash_after_effects(&incremental, &inverse).unwrap();
+        apply_test_tree_effects(&mut incremental, &inverse).unwrap();
         full.contract_storage
             .replace(&owner, &slot, Some(prior_storage))
             .unwrap();
         full.scheduled_calls
             .insert(schedule_id, first_call)
             .unwrap();
-        assert_eq!(incremental, prior_root);
-        assert_eq!(incremental, full.state_hash().unwrap());
+        assert_eq!(incremental.root(), prior_root);
+        assert_eq!(incremental.root(), full.state_hash().unwrap());
     }
 
     #[test]
@@ -3603,136 +3137,6 @@ mod tests {
     }
 
     #[test]
-    fn incremental_accumulators_match_full_recomputation() {
-        let mut cached = state();
-        cached
-            .create_outputs(
-                &transaction_id('1'),
-                &[TxOutput {
-                    address: address('1'),
-                    amount_satoshis: Amount::from_satoshis(42),
-                }],
-                1,
-            )
-            .unwrap();
-        cached.mark_confirmed(transaction_id('1')).unwrap();
-        cached.rebuild_derived_views().unwrap();
-        let expected = cached.state_hash().unwrap();
-        assert_eq!(
-            expected.as_str(),
-            "020a5c73f908a4cbf7e0821f6e32659c6e6b5b8da7c7baa750168ae7e0f15e0f09"
-        );
-
-        let mut recomputed = cached.clone();
-        recomputed.utxo_accumulator = None;
-        recomputed.confirmed_transactions_accumulator = None;
-        assert_eq!(recomputed.state_hash().unwrap(), expected);
-        assert!(recomputed.validate_materialization().is_err());
-        assert!(cached.validate_materialization().is_ok());
-    }
-
-    #[test]
-    fn cached_accumulator_points_require_valid_canonical_sec1_and_exact_content() {
-        let mut canonical = state();
-        canonical
-            .create_outputs(
-                &transaction_id('1'),
-                &[TxOutput {
-                    address: address('1'),
-                    amount_satoshis: Amount::from_satoshis(42),
-                }],
-                1,
-            )
-            .unwrap();
-        let expected_hash = canonical.state_hash().unwrap();
-
-        for malformed in [
-            "not-hex".to_owned(),
-            "02".to_owned(),
-            format!("04{}", "11".repeat(32)),
-            format!("02{}", "ff".repeat(32)),
-        ] {
-            let mut state = canonical.clone();
-            state.utxo_accumulator = Some(malformed);
-            assert!(state.state_hash().is_err());
-            assert!(state.validate_utxo_accumulator().is_err());
-        }
-
-        let canonical_point = decode_cached_accumulator(&canonical.utxo_accumulator)
-            .unwrap()
-            .unwrap();
-        let mut uncompressed = canonical.clone();
-        uncompressed.utxo_accumulator =
-            Some(hex::encode(canonical_point.to_sec1_point(false).as_bytes()));
-        assert_eq!(uncompressed.state_hash().unwrap(), expected_hash);
-        assert!(uncompressed.validate_utxo_accumulator().is_err());
-
-        let mut wrong_valid_point = canonical.clone();
-        wrong_valid_point.utxo_accumulator = Some(hex::encode(
-            map_to_curve(b"different valid cache point")
-                .unwrap()
-                .to_sec1_point(true)
-                .as_bytes(),
-        ));
-        assert_ne!(wrong_valid_point.state_hash().unwrap(), expected_hash);
-        assert!(wrong_valid_point.validate_utxo_accumulator().is_err());
-    }
-
-    #[test]
-    fn accumulator_subtraction_matches_fixed_post_spend_vectors() {
-        let tx_id = transaction_id('1');
-        let mut cached = state();
-        cached
-            .create_outputs(
-                &tx_id,
-                &[
-                    TxOutput {
-                        address: address('1'),
-                        amount_satoshis: Amount::from_satoshis(42),
-                    },
-                    TxOutput {
-                        address: address('2'),
-                        amount_satoshis: Amount::from_satoshis(7),
-                    },
-                ],
-                1,
-            )
-            .unwrap();
-        cached.mark_confirmed(tx_id.clone()).unwrap();
-
-        cached
-            .spend(&UtxoKey {
-                tx_id: tx_id.clone(),
-                output_index: 0,
-            })
-            .unwrap();
-        let after_partial_spend = cached.state_hash().unwrap();
-        assert_eq!(
-            after_partial_spend.as_str(),
-            "02691e99d468f77450f056b3d46dd23f9c128d037475f757ca4c704ce042007f31"
-        );
-        let mut recomputed = cached.clone();
-        recomputed.utxo_accumulator = None;
-        assert_eq!(recomputed.state_hash().unwrap(), after_partial_spend);
-
-        cached
-            .spend(&UtxoKey {
-                tx_id,
-                output_index: 1,
-            })
-            .unwrap();
-        assert!(cached.utxo_accumulator.is_none());
-        let after_final_spend = cached.state_hash().unwrap();
-        assert_eq!(
-            after_final_spend.as_str(),
-            "0262d06a4092366b527bbae3fd6dd173e4beda5b40618a676cf4250d2edbc141cf"
-        );
-        let mut recomputed = cached.clone();
-        recomputed.utxo_accumulator = None;
-        assert_eq!(recomputed.state_hash().unwrap(), after_final_spend);
-    }
-
-    #[test]
     fn every_utxo_field_changes_state_hash() {
         let mut before = state();
         before
@@ -3755,7 +3159,6 @@ mod tests {
             },
             |utxo| utxo.created_at_height = 8,
         );
-        after.utxo_accumulator = None;
         assert_hash_changed(&before, &after);
     }
 

@@ -1741,7 +1741,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "js-sys",
- "k256",
  "ml-dsa",
  "percent-encoding",
  "prost",

@@ -1,12 +1,8 @@
 //! Bounded native read leases. These observations never authorize state mutation.
 
 pub(crate) use crate::contract_read::ContractReadSnapshot;
-#[cfg(test)]
-use crate::error::Result;
 use crate::pb;
 use crate::rpc_types::RpcError;
-#[cfg(test)]
-use crate::types::Amount;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -85,18 +81,6 @@ impl ReadSessions {
             sessions.height = height;
             Self::reap_locked(&mut sessions, Instant::now());
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open(
-        &self,
-        expected_block_hash: Option<&str>,
-        capture: impl FnOnce() -> Result<ContractReadSnapshot>,
-    ) -> std::result::Result<pb::OpenReadSessionResponse, RpcError> {
-        if let Some(hash) = expected_block_hash {
-            crate::types::BlockHash::parse(hash).map_err(RpcError::bad_request)?;
-        }
-        self.open_validated(expected_block_hash, || capture().map_err(RpcError::from))
     }
 
     pub(crate) fn open_validated(
@@ -201,49 +185,25 @@ impl Drop for ReadPermit {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::crypto::{NodeIdentity, RuntimeSignatureVerifier};
-    use crate::node::{GenesisConfig, RiadNode};
-    use crate::protocol::ProtocolParams;
-    use crate::transaction::TxOutput;
-    use crate::types::ChainId;
-
-    fn fixture() -> RiadNode<RuntimeSignatureVerifier> {
-        let identity = NodeIdentity::from_private_key_hex(&"11".repeat(32)).unwrap();
-        RiadNode::from_genesis(
-            GenesisConfig {
-                chain_id: ChainId::parse("read-session-unit").unwrap(),
-                initial_validator: identity.address().clone(),
-                protocol_params: ProtocolParams::regtest(),
-                allocations: vec![TxOutput {
-                    address: identity.address().clone(),
-                    amount_satoshis: Amount::from_satoshis(1_000_000_000),
-                }],
-                production_signers: Default::default(),
-                timestamp_ms: 0,
-            },
-            RuntimeSignatureVerifier::DevnetTransactions,
-        )
-        .unwrap()
-    }
+    use crate::private_chain::tests::signed_read_snapshot;
 
     #[test]
     fn leases_bound_capacity_concurrency_expiry_and_block_lag() {
-        let node = fixture();
         let sessions = Arc::new(ReadSessions::default());
         let mut opened = Vec::new();
         for _ in 0..MAX_SESSIONS {
             opened.push(
                 sessions
-                    .open(None, || node.capture_contract_read_snapshot())
+                    .open_validated(None, || Ok(signed_read_snapshot()))
                     .unwrap(),
             );
         }
         assert_eq!(
             sessions
-                .open(None, || node.capture_contract_read_snapshot())
+                .open_validated(None, || Ok(signed_read_snapshot()))
                 .unwrap_err()
                 .status,
             429
@@ -265,21 +225,20 @@ mod tests {
         sessions.reap();
         assert_eq!(sessions.acquire(&opened[0].id).err().unwrap().status, 410);
         let last = sessions
-            .open(None, || node.capture_contract_read_snapshot())
+            .open_validated(None, || Ok(signed_read_snapshot()))
             .unwrap();
         assert!(sessions.close(&last.id).unwrap().closed);
         assert!(!sessions.close(&last.id).unwrap().closed);
-        sessions.observe_height(MAX_BLOCK_LAG + 1);
+        sessions.observe_height(opened[0].anchor.as_ref().unwrap().block_index + MAX_BLOCK_LAG + 1);
         assert!(sessions.0.lock().unwrap().leases.is_empty());
         assert_eq!(sessions.acquire(&opened[1].id).err().unwrap().status, 410);
     }
 
     #[test]
     fn release_drops_idle_readers_and_retains_only_bounded_active_work() {
-        let node = fixture();
         let sessions = Arc::new(ReadSessions::default());
         let opened = sessions
-            .open(None, || node.capture_contract_read_snapshot())
+            .open_validated(None, || Ok(signed_read_snapshot()))
             .unwrap();
         let weak = Arc::downgrade(&sessions.0.lock().unwrap().leases[&opened.id].snapshot);
         let active = sessions.acquire(&opened.id).unwrap();
@@ -290,8 +249,7 @@ mod tests {
         assert_eq!(sessions.0.lock().unwrap().active_reads, 0);
         assert_eq!(
             sessions
-                .open(Some(&"f".repeat(64)), || node
-                    .capture_contract_read_snapshot())
+                .open_validated(Some(&"f".repeat(96)), || Ok(signed_read_snapshot()))
                 .unwrap_err()
                 .status,
             409

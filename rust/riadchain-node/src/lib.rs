@@ -9,7 +9,7 @@
 //! - [`canonical`] owns deterministic encoding and hashing.
 //! - [`state`] owns replayable chain state.
 //! - [`executor`] owns transaction and block state transitions.
-//! - [`node`] provides a small node facade over state, mempool, and blocks.
+//! - [`private_chain`] owns signed history, peer synchronization, and node RPC.
 
 /// Human-oriented derived audit history records.
 pub mod audit;
@@ -22,8 +22,6 @@ pub(crate) mod confirmed_transactions;
 /// Consensus rule helpers shared by production and tests.
 pub mod consensus;
 mod contract_read;
-/// Cryptographic signature verification.
-pub mod crypto;
 /// Error and result types.
 pub mod error;
 /// Consensus transaction and block execution.
@@ -33,10 +31,6 @@ pub(crate) mod json_size;
 /// Preventive native operating-memory headroom checks.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod memory;
-/// Deterministic mempool with input reservation.
-pub mod mempool;
-/// Node facade over state, mempool, blocks, and execution.
-pub mod node;
 /// Generated protobuf messages for node RPC.
 pub mod pb;
 /// Immutable consensus protocol parameters and network modes.
@@ -51,8 +45,6 @@ pub mod private_chain;
 pub(crate) mod query_index;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod read_snapshot;
-/// Transport-independent node request dispatcher.
-pub mod rpc;
 /// Typed RPC method and response variants.
 pub mod rpc_types;
 /// Replayable consensus state.
@@ -85,7 +77,6 @@ pub mod wire_conversions;
 pub use block::{Block, BlockHeader, FileAvailability, SuccessionProof};
 pub use error::{NodeError, Result};
 pub use executor::{BlockReceipt, ExecutionReceipt, SignatureVerifier, TransactionExecutor};
-pub use node::{GenesisConfig, RiadNode};
 pub use protocol::{NetworkMode, ProtocolParams};
 pub use transaction::{Transaction, TransactionPayload, TransactionType, TxInput, TxOutput};
 pub use types::{Address, Amount, BlockHash, ChainId, Height, TransactionId};

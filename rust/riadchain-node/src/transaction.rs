@@ -380,8 +380,8 @@ fn payload_matches_transaction_type(
 }
 
 impl Transaction {
-    pub(crate) fn validate_address_namespace(&self, post_quantum: bool) -> Result<()> {
-        let foreign = |address: &Address| address.is_pq() != post_quantum;
+    pub(crate) fn validate_address_namespace(&self) -> Result<()> {
+        let foreign = |address: &Address| !address.is_pq();
         let foreign_payload = match &self.payload {
             TransactionPayload::Contract(payload) => match payload {
                 ContractPayload::Deploy {
@@ -432,44 +432,6 @@ impl Transaction {
             .iter()
             .all(|input| input.address == first)
             .then_some(&self.inputs.first()?.address)
-    }
-
-    /// Derive a confirmed FILE reference's effective actor from its immutable
-    /// grant, rather than the capability's mutable current state.
-    pub(crate) fn file_reference_actor(
-        &self,
-        lookup_grant: impl FnOnce(&TransactionId) -> Result<Option<Transaction>>,
-    ) -> Result<Option<Address>> {
-        let TransactionPayload::File(file) = &self.payload else {
-            return Ok(None);
-        };
-        let Some(authorization) = &file.authorization else {
-            return Ok(self.single_signer().cloned());
-        };
-        let grant = lookup_grant(&authorization.capability_id)?.ok_or_else(|| {
-            NodeError::Storage("canonical FILE capability grant is missing".to_owned())
-        })?;
-        if grant.chain_id != self.chain_id {
-            return Err(NodeError::Storage(
-                "canonical FILE capability grant belongs to another chain".to_owned(),
-            ));
-        }
-        let TransactionPayload::Contract(ContractPayload::GrantCapability {
-            delegate,
-            delegate_as_actor,
-            ..
-        }) = &grant.payload
-        else {
-            return Err(NodeError::Storage(
-                "canonical FILE capability id does not identify a grant".to_owned(),
-            ));
-        };
-        let owner = grant.single_signer().ok_or_else(|| {
-            NodeError::Storage("canonical FILE capability grant has no single owner".to_owned())
-        })?;
-        Ok(Some(
-            if *delegate_as_actor { delegate } else { owner }.clone(),
-        ))
     }
 
     /// Return the capability authorization carried by a delegated transaction.

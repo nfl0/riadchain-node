@@ -5,9 +5,7 @@ use crate::state::{
     TokenRecord, Utxo, UtxoKey,
 };
 use crate::transaction::TxOutput;
-use crate::types::{Address, Amount, BlockHash, Height, TransactionId};
-#[cfg(test)]
-use std::collections::BTreeSet;
+use crate::types::{Address, Amount, Height, TransactionId};
 #[cfg(panic = "unwind")]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
@@ -327,6 +325,7 @@ impl StateTransition {
         }
     }
 
+    #[cfg(test)]
     /// Run a complete preview and always restore its base state before
     /// returning or resuming an unwind.
     pub(crate) fn preview<T>(
@@ -359,11 +358,13 @@ impl StateTransition {
         Ok(())
     }
 
+    #[cfg(test)]
     /// Undo this journal without discarding it, aborting if restoration fails.
     fn revert_or_abort(&self, state: &mut ChainState) {
         fail_stop_on_error_or_unwind(|| self.revert(state));
     }
 
+    #[cfg(test)]
     /// Apply an already validated journal to its unchanged authoritative base.
     fn apply_validated(&self, state: &mut ChainState) -> Result<()> {
         for effect in &self.effects {
@@ -372,69 +373,15 @@ impl StateTransition {
         Ok(())
     }
 
-    /// Apply a validated journal after canonical durability. Any error or
-    /// unwind means the live state can no longer be trusted, so recovery must
-    /// happen by restarting and replaying canonical history.
-    fn apply_validated_or_abort(&self, state: &mut ChainState) {
-        fail_stop_on_error_or_unwind(|| self.apply_validated(state));
-    }
-
-    /// Derive the next canonical commitment from only the recorded old/new entries.
-    pub(crate) fn state_hash_after(&self, previous: &BlockHash) -> Result<BlockHash> {
-        ChainState::state_hash_after_effects(previous, &self.effects)
-    }
-
-    /// Return the number of distinct authoritative keys touched.
     #[cfg(test)]
-    pub(crate) fn touched_key_count(&self) -> usize {
-        self.effects
-            .iter()
-            .map(StateEffect::key)
-            .collect::<BTreeSet<_>>()
-            .len()
+    pub(crate) fn state_hash_after(&self, previous: &ChainState) -> Result<[u8; 48]> {
+        previous.state_hash_after_effects(&self.effects)
     }
 
     /// Return the number of effects, including repeated writes to one key.
     #[cfg(test)]
     pub(crate) fn effect_count(&self) -> usize {
         self.effects.len()
-    }
-}
-
-/// Validated block-sized transition, ready to commit after canonical durability.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct BlockTransition {
-    journal: StateTransition,
-    state_hash: BlockHash,
-}
-
-impl BlockTransition {
-    /// Wrap a fully validated journal and its resulting commitment.
-    pub(crate) fn new(journal: StateTransition, state_hash: BlockHash) -> Self {
-        Self {
-            journal,
-            state_hash,
-        }
-    }
-
-    /// Apply the validated transition to the live authoritative state.
-    pub(crate) fn apply(self, state: &mut ChainState) {
-        self.journal.apply_validated_or_abort(state);
-    }
-
-    /// Return the resulting canonical state commitment.
-    pub(crate) fn state_hash(&self) -> &BlockHash {
-        &self.state_hash
-    }
-
-    #[cfg(test)]
-    pub(crate) fn effect_count(&self) -> usize {
-        self.journal.effect_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn touched_key_count(&self) -> usize {
-        self.journal.touched_key_count()
     }
 }
 
@@ -749,7 +696,7 @@ mod tests {
         }
         state.validate_materialization().unwrap();
         assert_eq!(
-            transition.state_hash_after(&base_hash).unwrap(),
+            transition.state_hash_after(&base).unwrap(),
             state.state_hash().unwrap()
         );
         let candidate = state.clone();

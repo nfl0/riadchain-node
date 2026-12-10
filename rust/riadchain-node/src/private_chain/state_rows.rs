@@ -1,8 +1,7 @@
 //! Canonical rows for the signed state commitment.
 //!
-//! Read the same authoritative tables as `state_hash`, while ignoring cached
-//! curve points, query indexes, and other derived views. Reuse the existing
-//! consensus entry bytes as values and identify records by their primary keys.
+//! Read authoritative tables independently of their query indexes. Encode
+//! records with the consensus codec and identify them by their primary keys.
 
 use std::collections::BTreeMap;
 

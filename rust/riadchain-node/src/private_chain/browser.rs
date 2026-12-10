@@ -9,7 +9,6 @@ use super::wallet::{
 use super::*;
 use crate::contract_read::ContractReadSnapshot;
 use crate::executor::derive_contract_deployment_address;
-use crate::node::{DEFAULT_MAX_IN_MEMORY_BLOCKS, DEFAULT_MAX_IN_MEMORY_HISTORY_BYTES};
 use crate::pb;
 use crate::rpc_types::RpcError;
 use crate::state::ContractValue;
@@ -19,6 +18,8 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 
 type Call<T> = std::result::Result<T, RpcError>;
+const DEFAULT_MAX_IN_MEMORY_BLOCKS: usize = 256;
+const DEFAULT_MAX_IN_MEMORY_HISTORY_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PENDING: usize = 64;
 const MAX_BROWSER_FILE: usize = 25 * 1024 * 1024;
 const MAX_GENESIS_BYTES: usize = 512 * 1024;

@@ -1932,7 +1932,6 @@ fn bigint_json(value: impl Into<String>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::NodeIdentity;
     use crate::protocol::ProtocolParams;
 
     fn address(suffix: &str) -> Address {
@@ -2963,9 +2962,9 @@ mod tests {
 
     #[test]
     fn signature_verification_hash_and_recovery_are_consistent() {
-        let identity =
-            NodeIdentity::from_private_key_hex(&"11".repeat(32)).expect("deterministic identity");
-        let signature = identity.sign_bytes(b"hello");
+        let message = "riadchain-consensus-compatibility-vector-v1";
+        let signer_address = "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a";
+        let signature = "65e33db8a2ac525f1db1eda9720110293139e416241f56828c213c16388c519f30c4cdc57929c0b8d5f17dd437fbe5a85eac83aa798370732e32bc448f77577900";
         let contract = address("c1");
         let origin = address("a1");
         let id = tx_id();
@@ -2990,11 +2989,11 @@ mod tests {
             block_index: 0,
             timestamp_ms: 0,
         };
-        let vm = CharlieVm::new(ProtocolParams::default().vm_limits, ProtocolRules::V1);
+        let vm = CharlieVm::new(ProtocolParams::default().vm_limits, ProtocolRules::V3);
 
         let verify_code = format!(
-            ": main \"{}\" \"{signature}\" \"hello\" verify-sig ;",
-            identity.address()
+            ": main \"{}\" \"{signature}\" \"{message}\" verify-sig ;",
+            signer_address
         );
         assert_eq!(
             vm.execute_method(&verify_code, &context)
@@ -3005,7 +3004,7 @@ mod tests {
 
         let invalid_code = format!(
             ": main \"{}\" \"{signature}\" \"tampered\" verify-sig ;",
-            identity.address()
+            signer_address
         );
         assert_eq!(
             vm.execute_method(&invalid_code, &context)
@@ -3015,7 +3014,7 @@ mod tests {
         );
 
         let malformed_address_code =
-            format!(": main \"not-an-address\" \"{signature}\" \"hello\" verify-sig ;");
+            format!(": main \"not-an-address\" \"{signature}\" \"{message}\" verify-sig ;");
         assert_eq!(
             vm.execute_method(&malformed_address_code, &context)
                 .expect("malformed claimed address returns false")
@@ -3023,12 +3022,12 @@ mod tests {
             Some(ContractValue::Bool(false))
         );
 
-        let recover_code = format!(": main \"hello\" \"{signature}\" ecrecover ;");
+        let recover_code = format!(": main \"{message}\" \"{signature}\" ecrecover ;");
         assert_eq!(
             vm.execute_method(&recover_code, &context)
                 .expect("signature recovery")
                 .return_value,
-            Some(ContractValue::String(identity.address().to_string().into()))
+            Some(ContractValue::String(signer_address.to_string().into()))
         );
 
         let hash_code = ": main \"hello\" keccak256 ;";
